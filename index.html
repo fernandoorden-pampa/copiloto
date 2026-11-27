@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="es-AR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0f14">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Copiloto">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<title>Copiloto</title>
+<style>
+:root{--bg:#0b0f14;--card:#151c24;--ink:#eef3f7;--mute:#8a99a8;--acc:#36d399;--hot:#ff6b4a;--blue:#4aa3ff}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);overflow:hidden}
+header{display:flex;align-items:center;justify-content:space-between;padding:12px 16px}
+header h1{font-size:22px;margin:0;letter-spacing:.2px}
+header small{color:var(--mute);font-size:14px;display:block}
+button{font:inherit;color:inherit;border:0;border-radius:16px;cursor:pointer}
+.icon{background:var(--card);width:48px;height:48px;font-size:22px}
+#log{flex:1;overflow-y:auto;padding:8px 16px 16px;display:flex;flex-direction:column;gap:10px}
+.msg{max-width:88%;padding:12px 16px;border-radius:18px;white-space:pre-wrap;overflow-wrap:anywhere}
+.me{align-self:flex-end;background:#22303d}
+.bot{align-self:flex-start;background:var(--card);font-size:20px}
+.sys{align-self:center;color:var(--mute);font-size:14px;text-align:center}
+.action{align-self:stretch;display:block;text-align:center;text-decoration:none;background:var(--blue);color:#001a33;font-weight:700;
+  padding:18px;border-radius:18px;font-size:20px}
+.action.spotify{background:#1ed760;color:#002b10}.action.call{background:var(--acc);color:#002a18}.action.wa{background:#25d366;color:#002b10}
+#quick{display:flex;gap:8px;overflow-x:auto;padding:0 16px 10px;scrollbar-width:none}
+#quick button{flex:none;background:var(--card);padding:12px 16px;font-size:16px;min-height:48px}
+#bar{display:flex;gap:10px;align-items:center;padding:10px 16px 16px}
+#txt{flex:1;background:var(--card);border:1px solid #243140;color:var(--ink);border-radius:16px;padding:14px;font-size:17px;min-height:56px}
+#mic{width:96px;height:96px;border-radius:50%;background:var(--acc);color:#002a18;font-size:40px;flex:none;box-shadow:0 6px 24px #36d39955}
+#mic.on{background:var(--hot);color:#fff;animation:pulse 1.2s infinite}
+#mic.busy{background:#3a4654;color:var(--ink)}
+@keyframes pulse{50%{box-shadow:0 0 0 16px #ff6b4a33}}
+@media (prefers-reduced-motion:reduce){#mic.on{animation:none}}
+#hint{color:var(--mute);font-size:14px;padding:0 16px;min-height:20px}
+dialog{background:var(--card);color:var(--ink);border:0;border-radius:20px;width:min(560px,94vw);max-height:90vh;padding:20px}
+dialog::backdrop{background:#000a}
+label{display:block;margin:14px 0 4px;font-size:15px;color:var(--mute)}
+dialog input,dialog textarea,dialog select{width:100%;background:var(--bg);color:var(--ink);border:1px solid #243140;border-radius:12px;padding:12px;font-size:16px}
+dialog textarea{min-height:96px}
+.row{display:flex;gap:10px;align-items:center;margin-top:12px}.row input{width:auto}
+.btn{background:var(--acc);color:#002a18;padding:12px 18px;font-weight:700;min-height:48px}
+.ghost{background:#243140;padding:12px 18px;min-height:48px}
+:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Copiloto</h1><small id="status">Tocá el micrófono y hablame</small></div>
+  <div style="display:flex;gap:8px"><button class="icon" id="mute" title="Voz on/off" aria-label="Voz">🔊</button><button class="icon" id="cfg" title="Ajustes" aria-label="Ajustes">⚙️</button></div>
+</header>
+<div id="log" aria-live="polite"></div>
+<div id="quick">
+  <button data-q="Llevame a casa">🏠 Casa</button>
+  <button data-q="Llevame al trabajo">💼 Trabajo</button>
+  <button data-q="¿Cómo está el clima?">⛅ Clima</button>
+  <button data-q="Buscame una estación de servicio cerca">⛽ Nafta</button>
+  <button data-q="Poné música para manejar">🎵 Música</button>
+  <button data-q="Cómo está el tránsito">🚦 Tránsito</button>
+  <button data-q="A cuánto está el dólar">💵 Dólar</button>
+  <button data-q="Ayuda">❓ Ayuda</button>
+</div>
+<div id="hint"></div>
+<form id="bar"><input id="txt" placeholder="O escribí acá…" autocomplete="off" enterkeyhint="send"><button type="button" id="mic" aria-label="Hablar">🎙️</button></form>
+
+<dialog id="dlg">
+  <h2 style="margin:0 0 4px">Ajustes</h2>
+  <p style="color:var(--mute);margin:0;font-size:14px">Todo se guarda solo en este teléfono. Es gratis: no usa claves ni IA paga.</p>
+  <label for="home">Dirección de casa</label><input id="home" placeholder="Av. Siempre Viva 742, CABA">
+  <label for="work">Dirección del trabajo</label><input id="work">
+  <label for="contacts">Contactos frecuentes (uno por línea: Nombre = número con código de país)</label>
+  <textarea id="contacts" placeholder="Mamá = +5491112345678&#10;Juan = +5493511234567"></textarea>
+  <label for="maps">App de navegación</label>
+  <select id="maps"><option value="gmaps">Google Maps</option><option value="waze">Waze</option></select>
+  <div class="row"><input type="checkbox" id="auto"><label for="auto" style="margin:0;color:var(--ink)">Abrir las apps automáticamente</label></div>
+  <div class="row"><input type="checkbox" id="conv"><label for="conv" style="margin:0;color:var(--ink)">Modo conversación (vuelve a escuchar después de responder)</label></div>
+  <div class="row" style="justify-content:flex-end;margin-top:20px"><button class="ghost" id="clear" type="button">Borrar charla</button><button class="btn" id="save" type="button">Guardar</button></div>
+</dialog>
+
+<script>
+{
+const $ = s => document.querySelector(s);
+const store = { get(k, d) { try { const v = localStorage.getItem("cp_" + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+                set(k, v) { try { localStorage.setItem("cp_" + k, JSON.stringify(v)); } catch {} } };
+const cfg = Object.assign({ home: "", work: "", contacts: "", maps: "gmaps", auto: true, conv: false, voice: true }, store.get("cfg", {}));
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const enc = encodeURIComponent;
+const pick = a => a[Math.floor(Math.random() * a.length)];
+
+// ---------- UI ----------
+function add(cls, text) { const d = document.createElement("div"); d.className = "msg " + cls; d.textContent = text; $("#log").append(d); d.scrollIntoView({ block: "end" }); return d; }
+function addAction(label, webUrl, kind, appUrl) {
+  const url = isIOS && appUrl ? appUrl : webUrl;
+  const a = document.createElement("a"); a.className = "action " + (kind || ""); a.href = url; a.textContent = label; a.rel = "noopener";
+  if (url.startsWith("http")) a.target = "_blank";
+  $("#log").append(a); a.scrollIntoView({ block: "end" });
+  return url;
+}
+const setStatus = t => $("#status").textContent = t;
+
+// ---------- Voz: hablar (voz del iPhone, gratis) ----------
+let esVoice = null;
+function pickVoice() {
+  const vs = window.speechSynthesis?.getVoices?.() || [];
+  esVoice = vs.find(v => v.lang === "es-AR") || vs.find(v => /argentin/i.test(v.name)) || vs.find(v => v.lang === "es-419" || v.lang === "es-US" || v.lang === "es-MX") || vs.find(v => v.lang?.startsWith("es")) || null;
+}
+if ("speechSynthesis" in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+function say(text) {
+  return new Promise(res => {
+    if (!cfg.voice || !("speechSynthesis" in window)) return res();
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = esVoice?.lang || "es-AR"; if (esVoice) u.voice = esVoice; u.rate = 1.05;
+    u.onend = u.onerror = () => res(); speechSynthesis.speak(u);
+    setTimeout(res, 12000);
+  });
+}
+
+// ---------- Voz: escuchar (dictado del iPhone, gratis) ----------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, listening = false;
+function listen() {
+  if (!SR) { add("sys", "Acá no puedo usar el micrófono directo. Tocá el cuadro de texto y usá el micrófono del teclado."); $("#txt").focus(); return; }
+  if (listening) { rec.stop(); return; }
+  window.speechSynthesis?.cancel();
+  rec = new SR(); rec.lang = "es-AR"; rec.interimResults = true; rec.continuous = false;
+  let heard = "";
+  rec.onresult = e => { heard = [...e.results].map(r => r[0].transcript).join(""); $("#hint").textContent = heard; };
+  rec.onerror = e => { if (e.error !== "no-speech" && e.error !== "aborted") add("sys", "Micrófono: " + e.error); };
+  rec.onend = () => { listening = false; $("#mic").classList.remove("on"); $("#hint").textContent = ""; if (heard.trim()) handle(heard.trim()); else setStatus("Tocá el micrófono y hablame"); };
+  rec.start(); listening = true; $("#mic").classList.add("on"); setStatus("Te escucho…");
+}
+
+// ---------- Utilidades ----------
+const norm = t => t.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[¿?¡!.,;]/g, " ").replace(/\s+/g, " ").trim();
+function contactsMap() { const m = {}; for (const l of cfg.contacts.split("\n")) { const [n, num] = l.split("="); if (n && num) m[norm(n)] = { name: n.trim(), num: num.replace(/[^\d+]/g, "") }; } return m; }
+function findContact(q) {
+  if (/^\+?\d[\d\s-]{5,}$/.test(q.trim())) return { name: q.trim(), num: q.replace(/[^\d+]/g, "") };
+  const m = contactsMap(), k = norm(q);
+  return m[k] || Object.entries(m).find(([n]) => n.includes(k) || k.includes(n))?.[1] || null;
+}
+function getPos() { return new Promise(res => { if (!navigator.geolocation) return res(null); navigator.geolocation.getCurrentPosition(p => res({ lat: p.coords.latitude, lon: p.coords.longitude }), () => res(null), { timeout: 8000, maximumAge: 120000 }); }); }
+const WMO = { 0: "despejado", 1: "mayormente despejado", 2: "parcialmente nublado", 3: "nublado", 45: "con niebla", 48: "con niebla", 51: "con llovizna", 53: "con llovizna", 55: "con llovizna fuerte", 56: "con llovizna helada", 57: "con llovizna helada", 61: "con lluvia débil", 63: "con lluvia", 65: "con lluvia fuerte", 66: "con lluvia helada", 67: "con lluvia helada", 71: "con nieve", 73: "con nieve", 75: "con nieve fuerte", 80: "con chaparrones", 81: "con chaparrones", 82: "con chaparrones fuertes", 95: "con tormenta", 96: "con tormenta y granizo", 99: "con tormenta y granizo" };
+const r = n => Math.round(n);
+// Devuelve el final del texto original (con mayúsculas y acentos) que corresponde a un pedazo ya normalizado.
+function tail(raw, normPart) {
+  const rw = raw.replace(/[¿?¡!]/g, " ").trim().split(/\s+/), k = normPart.split(" ").length;
+  const cand = rw.slice(-k).join(" ").replace(/[.,;]+$/, "");
+  return norm(cand) === normPart ? cand : normPart;
+}
+
+// ---------- Acciones ----------
+function navigate(dest) {
+  const d = norm(dest);
+  if (/^(a )?(mi )?casa$/.test(d)) { if (!cfg.home) return "No tengo guardada tu casa. Cargala en Ajustes y listo."; dest = cfg.home; }
+  else if (/^(al |el |mi )?(trabajo|laburo|oficina)$/.test(d)) { if (!cfg.work) return "No tengo guardado tu trabajo. Cargalo en Ajustes."; dest = cfg.work; }
+  if (cfg.maps === "waze") open("🧭 Waze a " + dest, "https://waze.com/ul?q=" + enc(dest) + "&navigate=yes", "", "waze://?q=" + enc(dest) + "&navigate=yes");
+  else open("🧭 Navegar a " + dest, "https://www.google.com/maps/dir/?api=1&destination=" + enc(dest) + "&travelmode=driving&dir_action=navigate", "", "comgooglemaps://?daddr=" + enc(dest) + "&directionsmode=driving");
+  return pick(["Dale, vamos para ", "Listo, te llevo a ", "Arrancamos para "]) + dest + ".";
+}
+function music(q) {
+  q = q || "música para manejar";
+  open("🎵 Spotify: " + q, "https://open.spotify.com/search/" + enc(q), "spotify", "spotify:search:" + enc(q));
+  return pick(["Te abro Spotify con ", "Ahí va, buscando ", "De una, "]) + q + ". Tocá play y a disfrutar.";
+}
+async function nearby(q) {
+  const p = await getPos();
+  let url = "https://www.google.com/maps/search/?api=1&query=" + enc(q + (p ? "" : " cerca"));
+  if (p) url += "&center=" + p.lat + "," + p.lon;
+  open("📍 " + q + " cerca", url, "", "comgooglemaps://?q=" + enc(q) + (p ? "&center=" + p.lat + "," + p.lon : ""));
+  return "Te muestro opciones de " + q + " cerca tuyo.";
+}
+async function weather(text) {
+  const t = norm(text);
+  let lat, lon, place = "";
+  const m = t.match(/\b(?:en|de) ([a-zñ ]{3,})$/);
+  const city = m && !/^(hoy|manana|la semana|el finde|ahora|esta tarde|esta noche)$/.test(m[1]) ? m[1] : null;
+  if (city) {
+    const g = await (await fetch("https://geocoding-api.open-meteo.com/v1/search?count=1&language=es&name=" + enc(city))).json();
+    if (!g.results?.length) return "No encontré " + city + ". Probá con otra ciudad.";
+    lat = g.results[0].latitude; lon = g.results[0].longitude; place = " en " + g.results[0].name;
+  } else { const p = await getPos(); if (!p) return "Necesito permiso de ubicación, o decime la ciudad: por ejemplo, clima en Rosario."; lat = p.lat; lon = p.lon; }
+  const w = await (await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&hourly=precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=3&timezone=auto`)).json();
+  if (/manana/.test(t)) { const i = 1; return `Mañana${place} va a estar ${WMO[w.daily.weather_code[i]] || "variable"}, entre ${r(w.daily.temperature_2m_min[i])} y ${r(w.daily.temperature_2m_max[i])} grados, con ${w.daily.precipitation_probability_max[i]}% de probabilidad de lluvia.`; }
+  const c = w.current, h = w.hourly, now = Math.max(0, h.time.findIndex(x => x >= c.time.slice(0, 13)));
+  const rain = Math.max(...h.precipitation_probability.slice(now, now + 4));
+  let out = `Ahora${place} hacen ${r(c.temperature_2m)} grados, ${WMO[c.weather_code] || ""}`;
+  if (Math.abs(c.apparent_temperature - c.temperature_2m) >= 3) out += `, con sensación de ${r(c.apparent_temperature)}`;
+  out += `. Hoy entre ${r(w.daily.temperature_2m_min[0])} y ${r(w.daily.temperature_2m_max[0])}.`;
+  out += rain >= 40 ? ` Ojo que hay ${rain}% de chance de lluvia en las próximas horas.` : " No se espera lluvia en las próximas horas.";
+  if (c.wind_speed_10m > 35) out += ` Hay viento fuerte, de ${r(c.wind_speed_10m)} kilómetros por hora.`;
+  return out;
+}
+function call(who) {
+  const c = findContact(who);
+  if (!c) return `No tengo el número de ${who}. Agregalo en Ajustes, en contactos.`;
+  open("📞 Llamar a " + c.name, "tel:" + c.num, "call");
+  return "Llamando a " + c.name + ".";
+}
+function whatsapp(who, msg) {
+  const c = who ? findContact(who) : null;
+  if (who && !c) return `No tengo el número de ${who}. Agregalo en Ajustes, en contactos.`;
+  const num = c ? c.num.replace("+", "") : "";
+  if (c) who = c.name;
+  open("💬 WhatsApp" + (who ? " a " + who : ""), "https://wa.me/" + num + "?text=" + enc(msg), "wa", "whatsapp://send?" + (num ? "phone=" + num + "&" : "") + "text=" + enc(msg));
+  return `Le dejé listo a ${who || "quien elijas"}: "${msg}". Tocá enviar.`;
+}
+async function dollar() {
+  try {
+    const d = await (await fetch("https://dolarapi.com/v1/dolares")).json();
+    const f = c => d.find(x => x.casa === c);
+    const parts = [["oficial", "El oficial"], ["blue", "el blue"], ["tarjeta", "el tarjeta"]].map(([c, n]) => f(c) ? `${n} a ${r(f(c).venta)}` : null).filter(Boolean);
+    if (parts.length) return parts.join(", ") + " pesos para la venta.";
+  } catch {}
+  open("💵 Cotización del dólar", "https://www.google.com/search?q=" + enc("dólar hoy argentina"));
+  return "No pude traer la cotización, te abro la búsqueda.";
+}
+function open(label, webUrl, kind, appUrl) {
+  const url = addAction(label, webUrl, kind, appUrl);
+  if (cfg.auto) setTimeout(() => { location.href = url; }, 1400);
+}
+
+// ---------- Entender el pedido (reglas en el teléfono, sin IA paga) ----------
+const PLACES = [
+  [/nafta|combustible|cargar|estacion de servicio|ypf|shell|axion|puma|gnc/, "estación de servicio"],
+  [/farmacia/, "farmacia"], [/cafe|cafecito|cafeteria/, "café"], [/comer|restaurante|resto|almorzar|cenar|parrilla/, "restaurantes"],
+  [/estacionar|estacionamiento|cochera|parking/, "estacionamiento"], [/cajero|banco|plata/, "cajero automático"],
+  [/goma|gomeria|pinchad/, "gomería"], [/mecanico|taller/, "taller mecánico"], [/hospital|guardia|clinica/, "guardia hospital"],
+  [/bano|toilette/, "baño público"], [/supermercado|super\b|chino/, "supermercado"], [/lavadero|lavar el auto/, "lavadero de autos"],
+  [/helado|heladeria/, "heladería"], [/pizza/, "pizzería"], [/hamburgues/, "hamburguesería"],
+];
+const HELP = "Podés decirme: llevame a casa, navegá a una dirección, poné un tema o artista, cómo está el clima, buscame nafta cerca, llamá a alguien, mandale un WhatsApp a alguien, cómo está el tránsito o a cuánto está el dólar.";
+
+async function understand(raw) {
+  const t = norm(raw);
+  let m;
+  if (/^(ayuda|que podes hacer|que sabes hacer|comandos)/.test(t)) return HELP;
+  if (/^(hola|buenas|buen dia|buenas tardes|buenas noches|che)$/.test(t)) return pick(["¡Hola! ¿A dónde vamos?", "¡Buenas! ¿Qué necesitás?"]);
+  if (/^(gracias|genial|joya|buenisimo|de una)/.test(t)) return pick(["¡De nada! Manejá tranqui.", "¡Un placer!"]);
+  if (/que hora es|hora es/.test(t)) return "Son las " + new Date().toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", hour12: false }) + ".";
+  if (/que dia es|fecha/.test(t)) return "Hoy es " + new Date().toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "long" }) + ".";
+  if (/dolar|cotizacion/.test(t)) return dollar();
+  if (/transito|trafico|embotellamiento|como esta la (general paz|panamericana|autopista|ruta)/.test(t)) {
+    open("🚦 Tránsito en el mapa", "https://www.google.com/maps/@?api=1&map_action=map&layer=traffic", "", "comgooglemaps://?views=traffic");
+    return "Te abro el mapa con el tránsito en vivo.";
+  }
+  if (/clima|tiempo hace|temperatura|pronostico|llueve|va a llover|lluvia|hace frio|hace calor/.test(t)) return weather(raw);
+  // WhatsApp: "mandale a juan que llego en 10", "decile a mamá que ya salgo", "whatsapp a juan hola"
+  if ((m = t.match(/^(?:mandale|manda|mandar|decile|avisale|escribile|enviale)(?: un (?:mensaje|whatsapp|wasap))?(?: a)? (.+)$/)) || (m = t.match(/^(?:whatsapp|wasap|mensaje)(?: a| para)? (.+)$/))) {
+    const rest = m[1], names = Object.keys(contactsMap()).sort((x, y) => y.length - x.length);
+    const who = names.find(n => rest === n || rest.startsWith(n + " ")) || rest.split(" ")[0];
+    const msg = rest.slice(who.length).replace(/^\s*(que|diciendo)\s+/, "").trim();
+    if (!msg) return `¿Qué le digo a ${who}?`;
+    return whatsapp(who, tail(raw, msg));
+  }
+  if ((m = t.match(/^(?:llama(?:r|le)?|llamame a|marca(?:le)?|telefonea) (?:a )?(.+)$/))) return call(m[1]);
+  if ((m = t.match(/^(?:pone(?:me)?|reproduci|reproducir|toca|escuchar|quiero escuchar|pasa|mete) (?:musica de |un tema de |algo de |la playlist |el tema |el disco |a )?(.+)$/))) return music(m[1] === "musica" ? "" : tail(raw, m[1]));
+  if ((m = t.match(/^musica (?:de |para )?(.+)$/)) || t === "musica") return music(m ? tail(raw, m[1]) : "");
+  if ((m = t.match(/^(?:llevame|navega|navegar|ir|vamos|como llego|guiame|quiero ir|indicaciones)(?: hasta| para| hacia| a| al)? (.+)$/))) return navigate(tail(raw, m[1]));
+  if (/cerca|donde hay|donde (puedo|queda)|buscame|recomenda|recomendame|necesito|tengo hambre|tengo sed/.test(t)) {
+    const p = PLACES.find(([re]) => re.test(t));
+    if (p) return nearby(p[1]);
+    if ((m = t.match(/(?:buscame|busca|recomendame|recomenda|donde hay|necesito) (?:un |una |unos |unas |algun |alguna )?(.+?)(?: cerca.*)?$/))) return nearby(m[1]);
+  }
+  if (/^(para|pausa|siguiente|anterior|subi|baja)/.test(t)) return "Eso lo manejás desde los controles de Spotify o del auto. Te recomiendo los botones del volante.";
+  open("🔎 Buscar en Google: " + raw, "https://www.google.com/search?q=" + enc(raw));
+  return "Eso te lo busco en Google.";
+}
+
+async function handle(text) {
+  add("me", text); setStatus("Dale…");
+  let reply;
+  try { reply = await understand(text); } catch (e) { console.error(e); reply = "Se me cortó la conexión, probá de nuevo."; }
+  setStatus("Tocá el micrófono y hablame");
+  add("bot", reply); await say(reply);
+  if (cfg.conv && SR && !document.hidden && !/^(Llamando|Dale, vamos|Listo, te llevo|Arrancamos)/.test(reply)) listen();
+}
+
+// ---------- Eventos ----------
+$("#mic").onclick = listen;
+$("#bar").onsubmit = e => { e.preventDefault(); const t = $("#txt").value.trim(); if (t) { $("#txt").value = ""; handle(t); } };
+document.querySelectorAll("#quick button").forEach(b => b.onclick = () => handle(b.dataset.q));
+$("#mute").onclick = () => { cfg.voice = !cfg.voice; store.set("cfg", cfg); $("#mute").textContent = cfg.voice ? "🔊" : "🔇"; if (!cfg.voice) window.speechSynthesis?.cancel(); };
+const F = ["home", "work", "contacts", "maps"];
+$("#cfg").onclick = () => { for (const k of F) $("#" + k).value = cfg[k]; $("#auto").checked = cfg.auto; $("#conv").checked = cfg.conv; $("#dlg").showModal(); };
+$("#save").onclick = () => { for (const k of F) cfg[k] = $("#" + k).value.trim(); cfg.auto = $("#auto").checked; cfg.conv = $("#conv").checked; store.set("cfg", cfg); $("#dlg").close(); add("sys", "Ajustes guardados"); };
+$("#clear").onclick = () => { $("#log").innerHTML = ""; $("#dlg").close(); };
+$("#mute").textContent = cfg.voice ? "🔊" : "🔇";
+add("bot", cfg.home ? "¡Hola! ¿A dónde vamos hoy?" : "¡Hola! Soy tu copiloto. Cargá tu casa, trabajo y contactos en Ajustes ⚙️ y arrancamos.");
+const q = new URLSearchParams(location.search).get("q");
+if (q) handle(q);
+if ("wakeLock" in navigator) { const lock = () => navigator.wakeLock.request("screen").catch(() => {}); lock(); document.addEventListener("visibilitychange", () => { if (!document.hidden) lock(); }); }
+}
+</script>
+</body>
+</html>
