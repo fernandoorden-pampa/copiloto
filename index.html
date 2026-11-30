@@ -123,7 +123,8 @@ const $ = s => document.querySelector(s);
 const store = { get(k, d) { try { const v = localStorage.getItem("cp_" + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
                 set(k, v) { try { localStorage.setItem("cp_" + k, JSON.stringify(v)); } catch {} } };
 const cfg = Object.assign({ home: "", work: "", contacts: "", maps: "gmaps", auto: false, conv: false, voice: true }, store.get("cfg", {}));
-if (cfg.v !== 2) { cfg.auto = false; cfg.v = 2; store.set("cfg", cfg); }
+if (!cfg.v || cfg.v < 2) { cfg.auto = false; }
+if (!cfg.v || cfg.v < 3) { cfg.voiceName = ""; cfg.v = 3; store.set("cfg", cfg); }
 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const enc = encodeURIComponent;
 const pick = a => a[Math.floor(Math.random() * a.length)];
@@ -149,13 +150,15 @@ function rankVoice(v) {
   let s = 0;
   const lang = v.lang.replace("_", "-").toLowerCase();
   if (lang === "es-ar") s += 50; else if (["es-419", "es-us", "es-mx", "es-uy", "es-cl", "es-co"].includes(lang)) s += 30; else s += 10;
+  if (/isabela/i.test(v.name)) s += 100;
   if (FEMALE.test(v.name)) s += 40; else if (MALE.test(v.name)) s -= 40;
-  if (/premium|enhanced|mejorada|neural|natural|online/i.test(v.name)) s += 15; // las voces "mejoradas" suenan mucho más naturales
+  if (/premium|enhanced|mejorada|neural|natural|online/i.test(v.name + " " + v.voiceURI)) s += 15; // las voces "mejoradas" suenan mucho más naturales
+  if (/compact/i.test(v.voiceURI || "")) s -= 5;
   return s;
 }
 function pickVoice() {
   const vs = spanishVoices();
-  esVoice = vs.find(v => v.name === cfg.voiceName) || vs.sort((a, b) => rankVoice(b) - rankVoice(a))[0] || null;
+  esVoice = (cfg.voiceName && vs.find(v => v.voiceURI === cfg.voiceName || v.name === cfg.voiceName)) || vs.sort((a, b) => rankVoice(b) - rankVoice(a))[0] || null;
 }
 if ("speechSynthesis" in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
 // Ajusta el texto para que suene hablado: grados, horas, porcentajes y símbolos.
@@ -460,13 +463,14 @@ $("#mute").onclick = () => { cfg.voice = !cfg.voice; store.set("cfg", cfg); $("#
 const F = ["home", "work", "contacts", "maps"];
 function fillVoices() {
   const vs = spanishVoices().sort((a, b) => rankVoice(b) - rankVoice(a));
-  $("#voiceSel").replaceChildren(...vs.map(v => el("option", { value: v.name, text: `${v.name} (${v.lang})` })));
-  if (esVoice) $("#voiceSel").value = esVoice.name;
+  $("#voiceSel").replaceChildren(el("option", { value: "", text: "Automática (la mejor disponible)" }),
+    ...vs.map(v => el("option", { value: v.voiceURI, text: `${v.name} (${v.lang})${/premium|enhanced/i.test(v.voiceURI) ? " · mejorada" : ""}` })));
+  $("#voiceSel").value = cfg.voiceName && vs.some(v => v.voiceURI === cfg.voiceName) ? cfg.voiceName : "";
   $("#rate").value = String(cfg.rate || 1);
 }
-$("#voiceTest").onclick = () => { const keep = esVoice, keepRate = cfg.rate; esVoice = spanishVoices().find(v => v.name === $("#voiceSel").value) || esVoice; cfg.rate = +$("#rate").value; const was = cfg.voice; cfg.voice = true; say("¡Hola! Soy tu copiloto. ¿A dónde vamos hoy?").then(() => { cfg.voice = was; }); esVoice = keep; cfg.rate = keepRate; };
+$("#voiceTest").onclick = () => { const keep = esVoice, keepRate = cfg.rate; esVoice = spanishVoices().find(v => v.voiceURI === $("#voiceSel").value) || (pickVoice(), esVoice); cfg.rate = +$("#rate").value; const was = cfg.voice; cfg.voice = true; say("¡Hola! Soy tu copiloto. ¿A dónde vamos hoy?").then(() => { cfg.voice = was; }); esVoice = keep; cfg.rate = keepRate; };
 $("#cfg").onclick = () => { fillVoices(); for (const k of F) $("#" + k).value = cfg[k]; $("#auto").checked = cfg.auto; $("#conv").checked = cfg.conv; $("#dlg").showModal(); };
-$("#save").onclick = () => { for (const k of F) cfg[k] = $("#" + k).value.trim(); cfg.auto = $("#auto").checked; cfg.conv = $("#conv").checked; cfg.voiceName = $("#voiceSel").value || cfg.voiceName; cfg.rate = +$("#rate").value || 1; pickVoice(); store.set("cfg", cfg); $("#dlg").close(); add("sys", "Ajustes guardados"); };
+$("#save").onclick = () => { for (const k of F) cfg[k] = $("#" + k).value.trim(); cfg.auto = $("#auto").checked; cfg.conv = $("#conv").checked; cfg.voiceName = $("#voiceSel").value; cfg.rate = +$("#rate").value || 1; pickVoice(); store.set("cfg", cfg); $("#dlg").close(); add("sys", "Ajustes guardados"); };
 $("#clear").onclick = () => { $("#log").innerHTML = ""; $("#dlg").close(); };
 $("#mute").textContent = cfg.voice ? "🔊" : "🔇";
 add("bot", cfg.home ? "¡Hola! ¿A dónde vamos hoy?" : "¡Hola! Soy tu copiloto. Cargá tu casa, trabajo y contactos en Ajustes ⚙️ y arrancamos.");
