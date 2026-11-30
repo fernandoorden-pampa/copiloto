@@ -17,7 +17,27 @@
 html,body{height:100%}
 body{height:100dvh}
 body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-  display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);overflow:hidden}
+  display:flex;flex-direction:row;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);overflow:hidden}
+#chat{flex:1 1 0;display:flex;flex-direction:column;min-height:0}
+#side{flex:1 1 0;display:flex;flex-direction:column;background:#0f151c;border-left:1px solid #1e2a36;min-height:0}
+#side[hidden]{display:none}
+#side .top{display:flex;align-items:center;gap:8px;padding:10px 12px}
+#side .top b{flex:1;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#side .top a,#side .top button{background:var(--card);color:var(--ink);text-decoration:none;padding:10px 14px;border-radius:14px;font-size:15px;min-height:44px;display:flex;align-items:center}
+#side .top a.go{background:var(--blue);color:#001a33;font-weight:700}
+#pane{flex:1;min-height:0;overflow:auto;padding:0 12px 12px;display:flex;flex-direction:column;gap:10px}
+#pane iframe{flex:1;width:100%;min-height:240px;border:0;border-radius:14px;background:#000}
+.chips{display:flex;gap:8px;overflow-x:auto;flex:none;scrollbar-width:none}
+.chips button{flex:none;background:var(--card);padding:10px 14px;font-size:15px;min-height:44px}
+.card{background:var(--card);border-radius:16px;padding:16px}
+.big{font-size:56px;font-weight:700;line-height:1}
+.rows div{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #22303d;font-size:17px}
+.note{color:var(--mute);font-size:14px}
+@media (max-width:820px) and (orientation:portrait){
+  body{flex-direction:column}
+  #side{flex:0 0 46dvh;border-left:0;border-top:1px solid #1e2a36;order:-1}
+  #mic{width:76px;height:76px;font-size:32px}
+}
 header{display:flex;align-items:center;justify-content:space-between;padding:12px 16px}
 header h1{font-size:22px;margin:0;letter-spacing:.2px}
 header small{color:var(--mute);font-size:14px;display:block}
@@ -54,6 +74,7 @@ dialog textarea{min-height:96px}
 </style>
 </head>
 <body>
+<main id="chat">
 <header>
   <div><h1>Copiloto</h1><small id="status">Tocá el micrófono y hablame</small></div>
   <div style="display:flex;gap:8px"><button class="icon" id="mute" title="Voz on/off" aria-label="Voz">🔊</button><button class="icon" id="cfg" title="Ajustes" aria-label="Ajustes">⚙️</button></div>
@@ -71,6 +92,11 @@ dialog textarea{min-height:96px}
 </div>
 <div id="hint"></div>
 <form id="bar"><input id="txt" placeholder="O escribí acá…" autocomplete="off" enterkeyhint="send"><button type="button" id="mic" aria-label="Hablar">🎙️</button></form>
+</main>
+<aside id="side" hidden aria-label="Panel">
+  <div class="top"><b id="sideTitle"></b><a id="sideOpen" class="go" target="_blank" rel="noopener">Abrir app</a><button id="sideClose" aria-label="Cerrar panel">✕</button></div>
+  <div id="pane"></div>
+</aside>
 
 <dialog id="dlg">
   <h2 style="margin:0 0 4px">Ajustes</h2>
@@ -81,7 +107,7 @@ dialog textarea{min-height:96px}
   <textarea id="contacts" placeholder="Mamá = +5491112345678&#10;Juan = +5493511234567"></textarea>
   <label for="maps">App de navegación</label>
   <select id="maps"><option value="gmaps">Google Maps</option><option value="waze">Waze</option></select>
-  <div class="row"><input type="checkbox" id="auto"><label for="auto" style="margin:0;color:var(--ink)">Abrir las apps automáticamente</label></div>
+  <div class="row"><input type="checkbox" id="auto"><label for="auto" style="margin:0;color:var(--ink)">Abrir Maps y Spotify fuera de Copiloto en vez de mostrarlos en el panel</label></div>
   <div class="row"><input type="checkbox" id="conv"><label for="conv" style="margin:0;color:var(--ink)">Modo conversación (vuelve a escuchar después de responder)</label></div>
   <div class="row" style="justify-content:flex-end;margin-top:20px"><button class="ghost" id="clear" type="button">Borrar charla</button><button class="btn" id="save" type="button">Guardar</button></div>
 </dialog>
@@ -91,7 +117,8 @@ dialog textarea{min-height:96px}
 const $ = s => document.querySelector(s);
 const store = { get(k, d) { try { const v = localStorage.getItem("cp_" + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
                 set(k, v) { try { localStorage.setItem("cp_" + k, JSON.stringify(v)); } catch {} } };
-const cfg = Object.assign({ home: "", work: "", contacts: "", maps: "gmaps", auto: true, conv: false, voice: true }, store.get("cfg", {}));
+const cfg = Object.assign({ home: "", work: "", contacts: "", maps: "gmaps", auto: false, conv: false, voice: true }, store.get("cfg", {}));
+if (cfg.v !== 2) { cfg.auto = false; cfg.v = 2; store.set("cfg", cfg); }
 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const enc = encodeURIComponent;
 const pick = a => a[Math.floor(Math.random() * a.length)];
@@ -163,20 +190,26 @@ function navigate(dest) {
   const d = norm(dest);
   if (/^(a )?(mi )?casa$/.test(d)) { if (!cfg.home) return "No tengo guardada tu casa. Cargala en Ajustes y listo."; dest = cfg.home; }
   else if (/^(al |el |mi )?(trabajo|laburo|oficina)$/.test(d)) { if (!cfg.work) return "No tengo guardado tu trabajo. Cargalo en Ajustes."; dest = cfg.work; }
-  if (cfg.maps === "waze") open("🧭 Waze a " + dest, "https://waze.com/ul?q=" + enc(dest) + "&navigate=yes", "", "waze://?q=" + enc(dest) + "&navigate=yes");
-  else open("🧭 Navegar a " + dest, "https://www.google.com/maps/dir/?api=1&destination=" + enc(dest) + "&travelmode=driving&dir_action=navigate", "", "comgooglemaps://?daddr=" + enc(dest) + "&directionsmode=driving");
+  const [web, app] = cfg.maps === "waze"
+    ? ["https://waze.com/ul?q=" + enc(dest) + "&navigate=yes", "waze://?q=" + enc(dest) + "&navigate=yes"]
+    : ["https://www.google.com/maps/dir/?api=1&destination=" + enc(dest) + "&travelmode=driving&dir_action=navigate", "comgooglemaps://?daddr=" + enc(dest) + "&directionsmode=driving"];
+  if (cfg.auto) open("🧭 Navegar a " + dest, web, "", app);
+  else getPos().then(p => mapPanel("🧭 " + dest, "https://maps.google.com/maps?" + (p ? "saddr=" + p.lat + "," + p.lon + "&" : "") + "daddr=" + enc(dest) + "&output=embed", web, app, cfg.maps === "waze" ? "Guiar con Waze" : "Guiar con Maps"));
   return pick(["Dale, vamos para ", "Listo, te llevo a ", "Arrancamos para "]) + dest + ".";
 }
 function music(q) {
   q = q || "música para manejar";
-  open("🎵 Spotify: " + q, "https://open.spotify.com/search/" + enc(q), "spotify", "spotify:search:" + enc(q));
-  return pick(["Te abro Spotify con ", "Ahí va, buscando ", "De una, "]) + q + ". Tocá play y a disfrutar.";
+  if (cfg.auto) { open("🎵 Spotify: " + q, "https://open.spotify.com/search/" + enc(q), "spotify", "spotify:search:" + enc(q)); return pick(["Te abro Spotify con ", "De una, "]) + q + ". Tocá play y a disfrutar."; }
+  const hit = musicPanel(q);
+  return hit ? pick(["Ahí va ", "De una, te pongo ", "Dale, "]) + hit.label + ". Tocá play en el reproductor." : "Eso no lo tengo acá adentro. Elegí un estilo en el panel o abrí Spotify.";
 }
 async function nearby(q) {
   const p = await getPos();
   let url = "https://www.google.com/maps/search/?api=1&query=" + enc(q + (p ? "" : " cerca"));
   if (p) url += "&center=" + p.lat + "," + p.lon;
-  open("📍 " + q + " cerca", url, "", "comgooglemaps://?q=" + enc(q) + (p ? "&center=" + p.lat + "," + p.lon : ""));
+  const app = "comgooglemaps://?q=" + enc(q) + (p ? "&center=" + p.lat + "," + p.lon : "");
+  if (cfg.auto) open("📍 " + q + " cerca", url, "", app);
+  else mapPanel("📍 " + q, "https://maps.google.com/maps?q=" + enc(q) + (p ? "&sll=" + p.lat + "," + p.lon + "&ll=" + p.lat + "," + p.lon : "+cerca") + "&z=14&output=embed", url, app, "Abrir Maps");
   return "Te muestro opciones de " + q + " cerca tuyo.";
 }
 async function weather(text) {
@@ -190,6 +223,7 @@ async function weather(text) {
     lat = g.results[0].latitude; lon = g.results[0].longitude; place = " en " + g.results[0].name;
   } else { const p = await getPos(); if (!p) return "Necesito permiso de ubicación, o decime la ciudad: por ejemplo, clima en Rosario."; lat = p.lat; lon = p.lon; }
   const w = await (await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&hourly=precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=3&timezone=auto`)).json();
+  weatherPanel(w, place);
   if (/manana/.test(t)) { const i = 1; return `Mañana${place} va a estar ${WMO[w.daily.weather_code[i]] || "variable"}, entre ${r(w.daily.temperature_2m_min[i])} y ${r(w.daily.temperature_2m_max[i])} grados, con ${w.daily.precipitation_probability_max[i]}% de probabilidad de lluvia.`; }
   const c = w.current, h = w.hourly, now = Math.max(0, h.time.findIndex(x => x >= c.time.slice(0, 13)));
   const rain = Math.max(...h.precipitation_probability.slice(now, now + 4));
@@ -204,7 +238,7 @@ function call(who) {
   const c = findContact(who);
   if (!c) return `No tengo el número de ${who}. Agregalo en Ajustes, en contactos.`;
   open("📞 Llamar a " + c.name, "tel:" + c.num, "call");
-  return "Llamando a " + c.name + ".";
+  return "Te dejo la llamada a " + c.name + ". El iPhone abre el teléfono encima; cuando cortás, volvé a Copiloto.";
 }
 function whatsapp(who, msg) {
   const c = who ? findContact(who) : null;
@@ -212,14 +246,17 @@ function whatsapp(who, msg) {
   const num = c ? c.num.replace("+", "") : "";
   if (c) who = c.name;
   open("💬 WhatsApp" + (who ? " a " + who : ""), "https://wa.me/" + num + "?text=" + enc(msg), "wa", "whatsapp://send?" + (num ? "phone=" + num + "&" : "") + "text=" + enc(msg));
-  return `Le dejé listo a ${who || "quien elijas"}: "${msg}". Tocá enviar.`;
+  return `Le dejé listo a ${who || "quien elijas"}: "${msg}". Tocá el botón, enviá y volvé a Copiloto.`;
 }
 async function dollar() {
   try {
     const d = await (await fetch("https://dolarapi.com/v1/dolares")).json();
     const f = c => d.find(x => x.casa === c);
     const parts = [["oficial", "El oficial"], ["blue", "el blue"], ["tarjeta", "el tarjeta"]].map(([c, n]) => f(c) ? `${n} a ${r(f(c).venta)}` : null).filter(Boolean);
-    if (parts.length) return parts.join(", ") + " pesos para la venta.";
+    if (parts.length) {
+      showPanel("💵 Dólar hoy", null, null, [el("div", { class: "card rows" }, d.map(x => el("div", {}, [el("span", { text: x.nombre }), el("span", { text: `$${r(x.compra ?? 0)} / $${r(x.venta)}` })]))), el("p", { class: "note", text: "Compra / venta. Fuente: DolarAPI." })]);
+      return parts.join(", ") + " pesos para la venta.";
+    }
   } catch {}
   open("💵 Cotización del dólar", "https://www.google.com/search?q=" + enc("dólar hoy argentina"));
   return "No pude traer la cotización, te abro la búsqueda.";
@@ -227,6 +264,74 @@ async function dollar() {
 function open(label, webUrl, kind, appUrl) {
   const url = addAction(label, webUrl, kind, appUrl);
   if (cfg.auto) setTimeout(() => { location.href = url; }, 1400);
+}
+
+// ---------- Panel al costado (o abajo en el celular) ----------
+// Muestra adentro de Copiloto lo que se puede incrustar: Spotify, mapa, clima y dólar.
+function el(tag, attrs = {}, kids = []) { const e = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) { if (k === "text") e.textContent = v; else if (k.startsWith("on")) e[k] = v; else e.setAttribute(k, v); } for (const k of kids) e.append(k); return e; }
+function showPanel(title, webUrl, appUrl, nodes, openLabel = "Abrir app") {
+  $("#sideTitle").textContent = title;
+  const a = $("#sideOpen");
+  if (webUrl) { a.hidden = false; a.textContent = openLabel; a.href = isIOS && appUrl ? appUrl : webUrl; a.target = a.href.startsWith("http") ? "_blank" : ""; } else a.hidden = true;
+  $("#pane").replaceChildren(...nodes);
+  $("#side").hidden = false;
+}
+$("#sideClose").onclick = () => { $("#side").hidden = true; $("#pane").replaceChildren(); };
+function frame(src, title) { return el("iframe", { src, title, allow: "autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture", loading: "eager" }); }
+
+// Playlists y artistas verificados en Spotify (el reproductor incrustado necesita el id, no acepta búsquedas).
+const PLAYLISTS = [
+  [/manejar|ruta|viaje|auto|^$/, "Para manejar", "0ewRU6vDrDDzQxivxglltI"],
+  [/rock nacional|rock argentino|nacional/, "Rock nacional", "37i9dQZF1DWSo7PX7dbgH8"],
+  [/cuarteto/, "Cuarteto", "0Akgs9PGUQnn5y83ueaJJE"],
+  [/cumbia villera|villera/, "Cumbia villera", "3B5mpe1M9LvZDrr6UAcfFh"],
+  [/cumbia/, "Cumbia", "53NQ30ZDYFuiBVCj2CkIlk"],
+  [/folklore|folclore|chacarera|zamba/, "Folklore", "0tGW9o5kB4EWQcPrJN7WnT"],
+  [/tango/, "Tango", "3MZG5IuLxZRLGSrBOKtHHl"],
+  [/reggaeton|regueton|perreo/, "Reggaetón", "37i9dQZF1DWZjqjZMudx9T"],
+  [/trap|urbano|rap|freestyle/, "Trap argentino", "37h7IcJh5jfhG6fImCIV7Y"],
+  [/cachengue|fiesta|joda|bailar|previa/, "Cachengue", "0V9yNUTXAZCdTwSz18jhfo"],
+  [/electronica|electro|techno|house/, "Electrónica", "39nFCFRtOYIRkfx0hggGHa"],
+  [/ochenta|\b80/, "80s", "37i9dQZF1DX4UtSsGT1Sbe"],
+  [/rock clasico/, "Rock clásico", "3KOuoIcmiakTKvlHHvbXCO"],
+  [/rock internacional|rock en ingles|rock/, "Rock internacional", "6sQa5sENCgn1tV3xdh9Cpb"],
+  [/romantic|lentos|baladas|amor/, "Románticas", "3dmrZtJOYx1naGoLtyHFOk"],
+  [/chill|tranqui|relaj|suave/, "Chill", "3jy1NWl0ZEFrw4ujK1tzp4"],
+  [/indie/, "Indie argentino", "64sMCJNA9dqrKOS0sYVf8S"],
+  [/top|exitos|lo nuevo|lo que suena|hits|pop/, "Top 50 Argentina", "37i9dQZEVXbMMy2roB9myp"],
+];
+const ARTISTS = [["La Renga", "30fEdZPXgWfC4sNttcyB3C", ["la renga"]], ["Charly García", "3jO7X5KupvwmWTHGtHgcgo", ["charly garcia", "charly"]], ["Luis Alberto Spinetta", "1MuQ2m2tg7naeRGAOxYZer", ["spinetta", "el flaco spinetta"]], ["Fito Páez", "1bZNv4q3OxYq7mmnLha7Tu", ["fito paez", "fito"]], ["Soda Stereo", "7An4yvF7hDYDolN4m5zKBp", ["soda stereo", "soda"]], ["Babasónicos", "2F9pvj94b52wGKs0OqiNi2", ["babasonicos"]], ["Los Fabulosos Cadillacs", "2FS22haX3FYbyOsUAkuYqZ", ["fabulosos cadillacs", "cadillacs"]], ["Andrés Calamaro", "3tAICgiSR5PfYY4B8qsoAU", ["calamaro"]], ["Duki", "1bAftSH8umNcGZ0uyV7LMg", ["duki"]], ["Divididos", "6ZIgPKHzpcswB8zh7sRIhx", ["divididos"]], ["La Mona Jiménez", "64DFKvGarD5nmkfaIiiakf", ["mona jimenez", "la mona"]], ["Bizarrap", "716NhGYqD1jl2wI1Qkgq36", ["bizarrap", "bzrp"]], ["María Becerra", "1DxLCyH42yaHKGK3cl5bvG", ["maria becerra"]], ["TINI", "7vXDAI8JwjW531ouMGbfcp", ["tini"]], ["Rodrigo", "235Vf4hkmwvxjVEMuCbRxm", ["rodrigo bueno", "el potro", "rodrigo"]], ["Soledad", "0K59Fm1y7s3j498ueS4qzY", ["soledad pastorutti", "la sole"]], ["Damas Gratis", "3YeBTR1Q1rUxKguz4jP6UV", ["damas gratis", "pablo lescano"]], ["Los Palmeras", "2Htm0q72SjGSmsy8EOIhRG", ["los palmeras", "palmeras"]], ["Abel Pintos", "6HTUcOExehqydqa7C3usAa", ["abel pintos", "abel"]], ["Ciro y los Persas", "2Eo4Yaukt9d6dnZrY5hQKi", ["ciro y los persas", "ciro"]], ["Los Piojos", "0SnyKkoyBaB2fG8IJH4xmU", ["los piojos", "piojos"]], ["Lali", "22P1OY4TRFRwhP0q29loQ8", ["lali"]], ["Emilia", "0AqlFI0tz2DsEoJlKSIiT9", ["emilia mernes", "emilia"]], ["Miranda!", "2eEmsgWmUFMbtU7agJpnjY", ["miranda"]], ["Airbag", "1wKDGglKV4FsFS85r2Dmpr", ["airbag"]], ["Coldplay", "4gzpq5DPGxSnKTe4SA8HAU", ["coldplay"]], ["Trueno", "2x7PC78TmgqpEIjaGAZ0Oz", ["trueno"]], ["Nicki Nicole", "2UZIAOlrnyZmyzt1nuXr9y", ["nicki nicole"]], ["WOS", "5YCc6xS5Gpj3EkaYGdjyNK", ["wos"]], ["Queen", "1dfeR4HaWDbWqFHLkxsg1d", ["queen"]], ["AC/DC", "711MCceyCBcFnzjGY4Q7Un", ["ac dc", "acdc", "ac/dc"]], ["Sumo", "10AzTrYMPVVmpKoBP5bX9W", ["sumo"]], ["Virus", "0G7A5LzQAs2egiQl7hO5tV", ["virus"]], ["Los Auténticos Decadentes", "3HrbmsYpKjWH1lzhad7alj", ["autenticos decadentes", "decadentes"]], ["Gustavo Cerati", "1QOmebWGB6FdFtW7Bo3F0W", ["gustavo cerati", "cerati"]], ["Callejeros", "2osoVujXgV0PA8lhqDKYFw", ["callejeros"]], ["Ulises Bueno", "2UqRkW2wfEkZmyvKyTTv2W", ["ulises bueno", "ulises"]], ["Q' Lokura", "7dlkBH23ERFXxuNoMHq94Y", ["q lokura", "q' lokura", "cu locura"]], ["L-Gante", "4YYxffPVDFe9XoqqbRW6Bq", ["l-gante", "l gante", "elgante"]], ["Patricio Rey y sus Redonditos de Ricota", "6byQKddO1b34lXC2ZEjehQ", ["redonditos de ricota", "los redondos", "redondos", "patricio rey"]], ["No Te Va Gustar", "4ZDoy7AWNgQVmX7T0u0B1j", ["no te va gustar"]], ["Karina", "1QZuAtDYNrk2QMogJulsyq", ["karina", "la princesita"]], ["Los Caligaris", "13wFTN72PGSUxzEHJP5Ljs", ["caligaris"]], ["Ke Personajes", "06Q5VlSAku57lFzyME3HrM", ["ke personajes"]], ["Shakira", "0EmeFodog0BfCgMzAIvKQp", ["shakira"]], ["Los Tipitos", "1SykQGBiBwkQ1fcGpJ1BJt", ["tipitos"]], ["Las Pastillas del Abuelo", "0D5U7oXEE4dut2DPyUDLca", ["pastillas del abuelo"]], ["El Cuarteto de Nos", "13JJKrUewC1CJYmIDXQNoH", ["cuarteto de nos"]], ["Los Enanitos Verdes", "4TK1gDgb7QKoPFlzRrBRgR", ["enanitos verdes"]], ["Bad Bunny", "4q3ewBCX7sLwd24euuV69X", ["bad bunny"]]]; // [nombre, id de Spotify, formas de decirlo]
+function findMusic(q) {
+  const k = norm(q).replace(/^(algo de|musica de|musica|temas de|un tema de)\s*/, "").trim();
+  const words = " " + k + " ";
+  for (const [name, id, aliases] of ARTISTS) if (aliases.some(a => words.includes(" " + norm(a) + " "))) return { type: "artist", id, label: name };
+  const p = PLAYLISTS.find(([re]) => re.test(k));
+  return p ? { type: "playlist", id: p[2], label: p[1] } : null;
+}
+function musicPanel(q) {
+  const hit = findMusic(q);
+  const chips = el("div", { class: "chips" }, PLAYLISTS.slice(0, 12).map(([, label, id]) => el("button", { text: label, onclick: () => playIn({ type: "playlist", id, label }) })));
+  function playIn(h) {
+    showPanel("🎵 " + h.label, `https://open.spotify.com/${h.type}/${h.id}`, `spotify:${h.type}:${h.id}`,
+      [frame(`https://open.spotify.com/embed/${h.type}/${h.id}?utm_source=generator&theme=0`, "Spotify"), chips,
+       el("p", { class: "note", text: "Si solo suenan 30 segundos, iniciá sesión en Spotify una vez desde el reproductor." })], "Abrir Spotify");
+  }
+  if (hit) { playIn(hit); return hit; }
+  showPanel("🎵 " + q, "https://open.spotify.com/search/" + enc(q), "spotify:search:" + enc(q),
+    [el("div", { class: "card" }, [el("p", { text: `No tengo "${q}" para reproducir acá adentro. Elegí un estilo o tocá "Abrir Spotify" para buscarlo en la app.` })]), chips], "Abrir Spotify");
+  return null;
+}
+function mapPanel(title, embedUrl, webUrl, appUrl, label) {
+  showPanel(title, webUrl, appUrl, [frame(embedUrl, "Mapa"), el("p", { class: "note", text: "La guía por voz giro a giro solo funciona en la app de Maps o Waze: tocá el botón de arriba cuando arranques." })], label);
+}
+function weatherPanel(w, place) {
+  const c = w.current, d = w.daily, h = w.hourly, now = Math.max(0, h.time.findIndex(x => x >= c.time.slice(0, 13)));
+  const days = ["Hoy", "Mañana", new Date(d.time[2] + "T12:00").toLocaleDateString("es-AR", { weekday: "long" })];
+  showPanel("⛅ Clima" + place, null, null, [
+    el("div", { class: "card" }, [el("div", { class: "big", text: r(c.temperature_2m) + "°" }), el("p", { text: (WMO[c.weather_code] || "").replace(/^con /, "") + " · sensación " + r(c.apparent_temperature) + "° · viento " + r(c.wind_speed_10m) + " km/h" })]),
+    el("div", { class: "card rows" }, h.time.slice(now, now + 6).map((x, i) => el("div", {}, [el("span", { text: x.slice(11, 16) }), el("span", { text: "lluvia " + h.precipitation_probability[now + i] + "%" })]))),
+    el("div", { class: "card rows" }, d.time.map((x, i) => el("div", {}, [el("span", { text: days[i] }), el("span", { text: `${r(d.temperature_2m_min[i])}° / ${r(d.temperature_2m_max[i])}° · lluvia ${d.precipitation_probability_max[i]}%` })]))),
+  ]);
 }
 
 // ---------- Entender el pedido (reglas en el teléfono, sin IA paga) ----------
@@ -258,8 +363,9 @@ async function understand(raw) {
   if (/que dia es|fecha/.test(t)) return "Hoy es " + new Date().toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "long" }) + ".";
   if (/dolar|cotizacion/.test(t)) return dollar();
   if (/transito|trafico|embotellamiento|como esta la (general paz|panamericana|autopista|ruta)/.test(t)) {
-    open("🚦 Tránsito en el mapa", "https://www.google.com/maps/@?api=1&map_action=map&layer=traffic", "", "comgooglemaps://?views=traffic");
-    return "Te abro el mapa con el tránsito en vivo.";
+    const p = await getPos();
+    mapPanel("🚦 Tránsito", "https://maps.google.com/maps?" + (p ? "ll=" + p.lat + "," + p.lon + "&" : "") + "layer=t&t=m&z=13&output=embed", "https://www.google.com/maps/@?api=1&map_action=map&layer=traffic", "comgooglemaps://?views=traffic", "Abrir Maps");
+    return "Te muestro el mapa con el tránsito.";
   }
   if (/clima|tiempo hace|temperatura|pronostico|llueve|va a llover|lluvia|hace frio|hace calor/.test(t)) return weather(raw);
   // WhatsApp: "mandale a juan que llego en 10", "decile a mamá que ya salgo", "whatsapp a juan hola"
