@@ -105,6 +105,11 @@ dialog textarea{min-height:96px}
   <label for="work">Dirección del trabajo</label><input id="work">
   <label for="contacts">Contactos frecuentes (uno por línea: Nombre = número con código de país)</label>
   <textarea id="contacts" placeholder="Mamá = +5491112345678&#10;Juan = +5493511234567"></textarea>
+  <label for="voiceSel">Voz del copiloto</label>
+  <div class="row" style="margin-top:0"><select id="voiceSel" style="flex:1"></select><button class="ghost" id="voiceTest" type="button">Probar</button></div>
+  <label for="rate">Velocidad de la voz</label>
+  <select id="rate"><option value="0.9">Más lenta</option><option value="1">Normal</option><option value="1.1">Más rápida</option></select>
+  <p class="note" style="margin:6px 0 0">Para una voz más natural: en el iPhone andá a Ajustes › Accesibilidad › Contenido leído › Voces › Español y descargá una voz "mejorada" o "premium" (por ejemplo Paulina o Mónica). Después elegila acá.</p>
   <label for="maps">App de navegación</label>
   <select id="maps"><option value="gmaps">Google Maps</option><option value="waze">Waze</option></select>
   <div class="row"><input type="checkbox" id="auto"><label for="auto" style="margin:0;color:var(--ink)">Abrir Maps y Spotify fuera de Copiloto en vez de mostrarlos en el panel</label></div>
@@ -136,19 +141,42 @@ const setStatus = t => $("#status").textContent = t;
 
 // ---------- Voz: hablar (voz del iPhone, gratis) ----------
 let esVoice = null;
+// Voces femeninas conocidas en iPhone, Mac, Android y Windows. Las masculinas se evitan.
+const FEMALE = /paulina|monica|mónica|marisol|isabela|soledad|angelica|angélica|francisca|esperanza|luciana|valeria|elvira|helena|laura|sabina|dalia|elena|lucia|lucía|camila|ximena|female|mujer|google español/i;
+const MALE = /diego|jorge|juan|carlos|pablo|raul|raúl|eddy|reed|rocko|grandpa|alvaro|álvaro|jorge|tomas|tomás|male\b/i;
+function spanishVoices() { return (window.speechSynthesis?.getVoices?.() || []).filter(v => v.lang?.toLowerCase().startsWith("es")); }
+function rankVoice(v) {
+  let s = 0;
+  const lang = v.lang.replace("_", "-").toLowerCase();
+  if (lang === "es-ar") s += 50; else if (["es-419", "es-us", "es-mx", "es-uy", "es-cl", "es-co"].includes(lang)) s += 30; else s += 10;
+  if (FEMALE.test(v.name)) s += 40; else if (MALE.test(v.name)) s -= 40;
+  if (/premium|enhanced|mejorada|neural|natural|online/i.test(v.name)) s += 15; // las voces "mejoradas" suenan mucho más naturales
+  return s;
+}
 function pickVoice() {
-  const vs = window.speechSynthesis?.getVoices?.() || [];
-  esVoice = vs.find(v => v.lang === "es-AR") || vs.find(v => /argentin/i.test(v.name)) || vs.find(v => v.lang === "es-419" || v.lang === "es-US" || v.lang === "es-MX") || vs.find(v => v.lang?.startsWith("es")) || null;
+  const vs = spanishVoices();
+  esVoice = vs.find(v => v.name === cfg.voiceName) || vs.sort((a, b) => rankVoice(b) - rankVoice(a))[0] || null;
 }
 if ("speechSynthesis" in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+// Ajusta el texto para que suene hablado: grados, horas, porcentajes y símbolos.
+function speakable(text) {
+  return text.replace(/(\d+)°/g, "$1 grados").replace(/(\d+)%/g, "$1 por ciento").replace(/\$\s?(\d+)/g, "$1 pesos")
+    .replace(/km\/h/g, "kilómetros por hora").replace(/[*_#`"“”]/g, "").replace(/\s·\s/g, ", ");
+}
 function say(text) {
   return new Promise(res => {
     if (!cfg.voice || !("speechSynthesis" in window)) return res();
     speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = esVoice?.lang || "es-AR"; if (esVoice) u.voice = esVoice; u.rate = 1.05;
-    u.onend = u.onerror = () => res(); speechSynthesis.speak(u);
-    setTimeout(res, 12000);
+    // Frase por frase: con pausas cortas suena menos robótico.
+    const parts = speakable(text).match(/[^.!?]+[.!?]*/g) || [text];
+    parts.forEach((part, i) => {
+      const u = new SpeechSynthesisUtterance(part.trim());
+      u.lang = esVoice?.lang || "es-AR"; if (esVoice) u.voice = esVoice;
+      u.rate = cfg.rate || 1; u.pitch = 1.08;
+      if (i === parts.length - 1) u.onend = u.onerror = () => res();
+      speechSynthesis.speak(u);
+    });
+    setTimeout(res, 20000);
   });
 }
 
@@ -430,8 +458,15 @@ $("#bar").onsubmit = e => { e.preventDefault(); const t = $("#txt").value.trim()
 document.querySelectorAll("#quick button").forEach(b => b.onclick = () => handle(b.dataset.q));
 $("#mute").onclick = () => { cfg.voice = !cfg.voice; store.set("cfg", cfg); $("#mute").textContent = cfg.voice ? "🔊" : "🔇"; if (!cfg.voice) window.speechSynthesis?.cancel(); };
 const F = ["home", "work", "contacts", "maps"];
-$("#cfg").onclick = () => { for (const k of F) $("#" + k).value = cfg[k]; $("#auto").checked = cfg.auto; $("#conv").checked = cfg.conv; $("#dlg").showModal(); };
-$("#save").onclick = () => { for (const k of F) cfg[k] = $("#" + k).value.trim(); cfg.auto = $("#auto").checked; cfg.conv = $("#conv").checked; store.set("cfg", cfg); $("#dlg").close(); add("sys", "Ajustes guardados"); };
+function fillVoices() {
+  const vs = spanishVoices().sort((a, b) => rankVoice(b) - rankVoice(a));
+  $("#voiceSel").replaceChildren(...vs.map(v => el("option", { value: v.name, text: `${v.name} (${v.lang})` })));
+  if (esVoice) $("#voiceSel").value = esVoice.name;
+  $("#rate").value = String(cfg.rate || 1);
+}
+$("#voiceTest").onclick = () => { const keep = esVoice, keepRate = cfg.rate; esVoice = spanishVoices().find(v => v.name === $("#voiceSel").value) || esVoice; cfg.rate = +$("#rate").value; const was = cfg.voice; cfg.voice = true; say("¡Hola! Soy tu copiloto. ¿A dónde vamos hoy?").then(() => { cfg.voice = was; }); esVoice = keep; cfg.rate = keepRate; };
+$("#cfg").onclick = () => { fillVoices(); for (const k of F) $("#" + k).value = cfg[k]; $("#auto").checked = cfg.auto; $("#conv").checked = cfg.conv; $("#dlg").showModal(); };
+$("#save").onclick = () => { for (const k of F) cfg[k] = $("#" + k).value.trim(); cfg.auto = $("#auto").checked; cfg.conv = $("#conv").checked; cfg.voiceName = $("#voiceSel").value || cfg.voiceName; cfg.rate = +$("#rate").value || 1; pickVoice(); store.set("cfg", cfg); $("#dlg").close(); add("sys", "Ajustes guardados"); };
 $("#clear").onclick = () => { $("#log").innerHTML = ""; $("#dlg").close(); };
 $("#mute").textContent = cfg.voice ? "🔊" : "🔇";
 add("bot", cfg.home ? "¡Hola! ¿A dónde vamos hoy?" : "¡Hola! Soy tu copiloto. Cargá tu casa, trabajo y contactos en Ajustes ⚙️ y arrancamos.");
