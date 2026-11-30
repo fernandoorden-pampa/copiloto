@@ -175,7 +175,20 @@ function findContact(q) {
   const m = contactsMap(), k = norm(q);
   return m[k] || Object.entries(m).find(([n]) => n.includes(k) || k.includes(n))?.[1] || null;
 }
-function getPos() { return new Promise(res => { if (!navigator.geolocation) return res(null); navigator.geolocation.getCurrentPosition(p => res({ lat: p.coords.latitude, lon: p.coords.longitude }), () => res(null), { timeout: 8000, maximumAge: 120000 }); }); }
+let posError = null; // 1 = permiso negado, 2 = sin señal, 3 = tardó demasiado
+function getPos() {
+  return new Promise(res => {
+    if (!navigator.geolocation) { posError = 0; return res(null); }
+    navigator.geolocation.getCurrentPosition(
+      p => { posError = null; res({ lat: p.coords.latitude, lon: p.coords.longitude }); },
+      e => { posError = e.code; res(null); },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 });
+  });
+}
+function posHelp() {
+  if (posError === 1) return "No tengo permiso para ver tu ubicación. En el iPhone andá a Ajustes, Privacidad y seguridad, Localización, Safari (o Sitios web de Safari) y elegí Al usar la app. Después volvé a pedírmelo.";
+  return "No pude conseguir tu ubicación ahora. Revisá que la Localización esté activada y probá de nuevo en un ratito.";
+}
 const WMO = { 0: "despejado", 1: "mayormente despejado", 2: "parcialmente nublado", 3: "nublado", 45: "con niebla", 48: "con niebla", 51: "con llovizna", 53: "con llovizna", 55: "con llovizna fuerte", 56: "con llovizna helada", 57: "con llovizna helada", 61: "con lluvia débil", 63: "con lluvia", 65: "con lluvia fuerte", 66: "con lluvia helada", 67: "con lluvia helada", 71: "con nieve", 73: "con nieve", 75: "con nieve fuerte", 80: "con chaparrones", 81: "con chaparrones", 82: "con chaparrones fuertes", 95: "con tormenta", 96: "con tormenta y granizo", 99: "con tormenta y granizo" };
 const r = n => Math.round(n);
 // Devuelve el final del texto original (con mayúsculas y acentos) que corresponde a un pedazo ya normalizado.
@@ -194,7 +207,7 @@ function navigate(dest) {
     ? ["https://waze.com/ul?q=" + enc(dest) + "&navigate=yes", "waze://?q=" + enc(dest) + "&navigate=yes"]
     : ["https://www.google.com/maps/dir/?api=1&destination=" + enc(dest) + "&travelmode=driving&dir_action=navigate", "comgooglemaps://?daddr=" + enc(dest) + "&directionsmode=driving"];
   if (cfg.auto) open("🧭 Navegar a " + dest, web, "", app);
-  else getPos().then(p => mapPanel("🧭 " + dest, "https://maps.google.com/maps?" + (p ? "saddr=" + p.lat + "," + p.lon + "&" : "") + "daddr=" + enc(dest) + "&output=embed", web, app, cfg.maps === "waze" ? "Guiar con Waze" : "Guiar con Maps"));
+  else getPos().then(p => mapPanel("🧭 " + dest, "https://maps.google.com/maps?" + (p ? "saddr=" + p.lat + "," + p.lon + "&" : "") + "daddr=" + enc(dest) + "&dirflg=d&output=embed", web, app, cfg.maps === "waze" ? "Guiar con Waze" : "Guiar con Maps"));
   return pick(["Dale, vamos para ", "Listo, te llevo a ", "Arrancamos para "]) + dest + ".";
 }
 function music(q) {
@@ -208,6 +221,7 @@ async function nearby(q) {
   let url = "https://www.google.com/maps/search/?api=1&query=" + enc(q + (p ? "" : " cerca"));
   if (p) url += "&center=" + p.lat + "," + p.lon;
   const app = "comgooglemaps://?q=" + enc(q) + (p ? "&center=" + p.lat + "," + p.lon : "");
+  if (!p) add("sys", posHelp());
   if (cfg.auto) open("📍 " + q + " cerca", url, "", app);
   else mapPanel("📍 " + q, "https://maps.google.com/maps?q=" + enc(q) + (p ? "&sll=" + p.lat + "," + p.lon + "&ll=" + p.lat + "," + p.lon : "+cerca") + "&z=14&output=embed", url, app, "Abrir Maps");
   return "Te muestro opciones de " + q + " cerca tuyo.";
@@ -221,7 +235,7 @@ async function weather(text) {
     const g = await (await fetch("https://geocoding-api.open-meteo.com/v1/search?count=1&language=es&name=" + enc(city))).json();
     if (!g.results?.length) return "No encontré " + city + ". Probá con otra ciudad.";
     lat = g.results[0].latitude; lon = g.results[0].longitude; place = " en " + g.results[0].name;
-  } else { const p = await getPos(); if (!p) return "Necesito permiso de ubicación, o decime la ciudad: por ejemplo, clima en Rosario."; lat = p.lat; lon = p.lon; }
+  } else { const p = await getPos(); if (!p) return posHelp() + " O decime la ciudad: por ejemplo, clima en Rosario."; lat = p.lat; lon = p.lon; }
   const w = await (await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&hourly=precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=3&timezone=auto`)).json();
   weatherPanel(w, place);
   if (/manana/.test(t)) { const i = 1; return `Mañana${place} va a estar ${WMO[w.daily.weather_code[i]] || "variable"}, entre ${r(w.daily.temperature_2m_min[i])} y ${r(w.daily.temperature_2m_max[i])} grados, con ${w.daily.precipitation_probability_max[i]}% de probabilidad de lluvia.`; }
@@ -364,8 +378,16 @@ async function understand(raw) {
   if (/dolar|cotizacion/.test(t)) return dollar();
   if (/transito|trafico|embotellamiento|como esta la (general paz|panamericana|autopista|ruta)/.test(t)) {
     const p = await getPos();
-    mapPanel("🚦 Tránsito", "https://maps.google.com/maps?" + (p ? "ll=" + p.lat + "," + p.lon + "&" : "") + "layer=t&t=m&z=13&output=embed", "https://www.google.com/maps/@?api=1&map_action=map&layer=traffic", "comgooglemaps://?views=traffic", "Abrir Maps");
-    return "Te muestro el mapa con el tránsito.";
+    const app = cfg.maps === "waze" ? ["https://www.waze.com/live-map/", "waze://", "Abrir Waze"] : ["https://www.google.com/maps/@?api=1&map_action=map&layer=traffic", "comgooglemaps://?views=traffic", "Abrir Maps"];
+    if (!p) {
+      showPanel("🚦 Tránsito", app[0], app[1], [el("div", { class: "card" }, [el("p", { text: posHelp() })])], app[2]);
+      return posHelp();
+    }
+    showPanel("🚦 Tránsito cerca tuyo", app[0], app[1], [
+      frame(`https://embed.waze.com/iframe?zoom=14&lat=${p.lat}&lon=${p.lon}&ct=livemap&pin=1`, "Tránsito en vivo"),
+      el("p", { class: "note", text: "Mapa en vivo de Waze centrado en tu ubicación: muestra embotellamientos, accidentes y cortes reportados." }),
+    ], app[2]);
+    return "Te muestro el tránsito alrededor tuyo.";
   }
   if (/clima|tiempo hace|temperatura|pronostico|llueve|va a llover|lluvia|hace frio|hace calor/.test(t)) return weather(raw);
   // WhatsApp: "mandale a juan que llego en 10", "decile a mamá que ya salgo", "whatsapp a juan hola"
