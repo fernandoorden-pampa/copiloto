@@ -15,6 +15,7 @@
 :root{--bg:#0b0f14;--card:#151c24;--ink:#eef3f7;--mute:#8a99a8;--acc:#36d399;--hot:#ff6b4a;--blue:#4aa3ff}
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%}
+body{height:100dvh}
 body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);overflow:hidden}
 header{display:flex;align-items:center;justify-content:space-between;padding:12px 16px}
@@ -29,6 +30,7 @@ button{font:inherit;color:inherit;border:0;border-radius:16px;cursor:pointer}
 .sys{align-self:center;color:var(--mute);font-size:14px;text-align:center}
 .action{align-self:stretch;display:block;text-align:center;text-decoration:none;background:var(--blue);color:#001a33;font-weight:700;
   padding:18px;border-radius:18px;font-size:20px}
+.action.ghost{background:#243140;color:var(--ink);font-weight:600;font-size:17px;padding:14px}
 .action.spotify{background:#1ed760;color:#002b10}.action.call{background:var(--acc);color:#002a18}.action.wa{background:#25d366;color:#002b10}
 #quick{display:flex;gap:8px;overflow-x:auto;padding:0 16px 10px;scrollbar-width:none}
 #quick button{flex:none;background:var(--card);padding:12px 16px;font-size:16px;min-height:48px}
@@ -238,12 +240,20 @@ const PLACES = [
 ];
 const HELP = "Podés decirme: llevame a casa, navegá a una dirección, poné un tema o artista, cómo está el clima, buscame nafta cerca, llamá a alguien, mandale un WhatsApp a alguien, cómo está el tránsito o a cuánto está el dólar.";
 
+// Saca muletillas del principio y del final: "che copiloto, ¿me podés poner música por favor?" → "poner musica"
+const FILLER = /^(che|oye|oiga|hey|ey|hola|copiloto|copi|siri|bueno|a ver|eh|este|dale|porfa|por favor|me podes|podes|podrias|me podrias|puedes|me puedes|quiero que|necesito que|me haces el favor de|haceme el favor de|y)\b\s*/;
+function clean(t) { let prev; do { prev = t; t = t.replace(FILLER, ""); } while (t !== prev && t); return t.replace(/\s*\b(por favor|porfa|gracias|che)$/, "").trim(); }
+const JOKES = ["¿Qué le dijo un semáforo a otro? No me mires que me estoy cambiando.", "¿Cuál es el colmo de un taxista? Que no le den bola en una esquina.", "Fui al médico y le dije: doctor, me duele acá. Y me dijo: entonces no se toque acá."];
+
 async function understand(raw) {
-  const t = norm(raw);
+  const t = clean(norm(raw));
   let m;
+  if (!t) return "¿Qué necesitás? Por ejemplo: llevame a casa, poné música o cómo está el clima.";
   if (/^(ayuda|que podes hacer|que sabes hacer|comandos)/.test(t)) return HELP;
-  if (/^(hola|buenas|buen dia|buenas tardes|buenas noches|che)$/.test(t)) return pick(["¡Hola! ¿A dónde vamos?", "¡Buenas! ¿Qué necesitás?"]);
-  if (/^(gracias|genial|joya|buenisimo|de una)/.test(t)) return pick(["¡De nada! Manejá tranqui.", "¡Un placer!"]);
+  if (/^(hola|buenas|buen dia|buenas tardes|buenas noches|che|como estas|como andas|todo bien|que tal)$/.test(t) || /^(como estas|como andas|que tal)/.test(t)) return pick(["¡Hola! ¿A dónde vamos?", "¡Buenas! ¿Qué necesitás?"]);
+  if (/chiste/.test(t)) return pick(JOKES);
+  if (/^(quien sos|como te llamas|que sos)/.test(t)) return "Soy Copiloto, tu ayudante para el auto. Decime a dónde vamos o qué querés escuchar.";
+  if (/^(gracias|genial|joya|buenisimo|de una|listo|ok|okey|perfecto)/.test(t)) return pick(["¡De nada! Manejá tranqui.", "¡Un placer!"]);
   if (/que hora es|hora es/.test(t)) return "Son las " + new Date().toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", hour12: false }) + ".";
   if (/que dia es|fecha/.test(t)) return "Hoy es " + new Date().toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "long" }) + ".";
   if (/dolar|cotizacion/.test(t)) return dollar();
@@ -253,25 +263,28 @@ async function understand(raw) {
   }
   if (/clima|tiempo hace|temperatura|pronostico|llueve|va a llover|lluvia|hace frio|hace calor/.test(t)) return weather(raw);
   // WhatsApp: "mandale a juan que llego en 10", "decile a mamá que ya salgo", "whatsapp a juan hola"
-  if ((m = t.match(/^(?:mandale|manda|mandar|decile|avisale|escribile|enviale)(?: un (?:mensaje|whatsapp|wasap))?(?: a)? (.+)$/)) || (m = t.match(/^(?:whatsapp|wasap|mensaje)(?: a| para)? (.+)$/))) {
+  if ((m = t.match(/^(?:mandale|manda|mandar|mandarle|decile|dile|decirle|avisale|avisa|escribile|escribele|escribirle|enviale|envia|enviar|enviarle)(?: un (?:mensaje|whatsapp|wasap))?(?: a)? (.+)$/)) || (m = t.match(/^(?:un )?(?:whatsapp|wasap|guasap|mensaje)(?: a| para)? (.+)$/))) {
     const rest = m[1], names = Object.keys(contactsMap()).sort((x, y) => y.length - x.length);
     const who = names.find(n => rest === n || rest.startsWith(n + " ")) || rest.split(" ")[0];
     const msg = rest.slice(who.length).replace(/^\s*(que|diciendo)\s+/, "").trim();
     if (!msg) return `¿Qué le digo a ${who}?`;
     return whatsapp(who, tail(raw, msg));
   }
-  if ((m = t.match(/^(?:llama(?:r|le)?|llamame a|marca(?:le)?|telefonea) (?:a )?(.+)$/))) return call(m[1]);
-  if ((m = t.match(/^(?:pone(?:me)?|reproduci|reproducir|toca|escuchar|quiero escuchar|pasa|mete) (?:musica de |un tema de |algo de |la playlist |el tema |el disco |a )?(.+)$/))) return music(m[1] === "musica" ? "" : tail(raw, m[1]));
+  if ((m = t.match(/^(?:llama(?:r|le|lo|la)?|llamame a|marca(?:le|r)?|telefonea|hace una llamada|haceme una llamada) (?:a |al |con )?(.+)$/))) return call(m[1]);
+  if ((m = t.match(/^(?:pone(?:me|r)?|pon|ponme|reproduci|reproduce|reproducir|toca|tocame|escuchar|quiero escuchar|quiero oir|pasa|pasame|mete|abri spotify y pone|abri spotify con|spotify) (?:musica de |musica |un tema de |unos temas de |temas de |algo de |la playlist |una playlist de |playlist |el tema |la cancion |cancion |el disco |el album |a |de )?(.+)$/))) return music(m[1] === "musica" ? "" : tail(raw, m[1]));
   if ((m = t.match(/^musica (?:de |para )?(.+)$/)) || t === "musica") return music(m ? tail(raw, m[1]) : "");
-  if ((m = t.match(/^(?:llevame|navega|navegar|ir|vamos|como llego|guiame|quiero ir|indicaciones)(?: hasta| para| hacia| a| al)? (.+)$/))) return navigate(tail(raw, m[1]));
+  if ((m = t.match(/^(?:llevame|llevarme|llevar|me llevas|lleva(?:me)?|navega|navegar|ir|vamos|como llego|como voy|guiame|quiero ir|tengo que ir|indicaciones|direcciones|ruta|abri (?:google )?maps|abri waze)(?: hasta| para| hacia| a| al| en| por)? (.+)$/))) return navigate(tail(raw, m[1]));
   if (/cerca|donde hay|donde (puedo|queda)|buscame|recomenda|recomendame|necesito|tengo hambre|tengo sed/.test(t)) {
     const p = PLACES.find(([re]) => re.test(t));
     if (p) return nearby(p[1]);
     if ((m = t.match(/(?:buscame|busca|recomendame|recomenda|donde hay|necesito) (?:un |una |unos |unas |algun |alguna )?(.+?)(?: cerca.*)?$/))) return nearby(m[1]);
   }
   if (/^(para|pausa|siguiente|anterior|subi|baja)/.test(t)) return "Eso lo manejás desde los controles de Spotify o del auto. Te recomiendo los botones del volante.";
-  open("🔎 Buscar en Google: " + raw, "https://www.google.com/search?q=" + enc(raw));
-  return "Eso te lo busco en Google.";
+  if (/^(abri |abre )?spotify$/.test(t)) return music("");
+  if (/^(abri |abre )?(google )?maps$|^waze$/.test(t)) { open("🗺️ Abrir mapa", "https://www.google.com/maps", "", cfg.maps === "waze" ? "waze://" : "comgooglemaps://"); return "Te abro el mapa."; }
+  // No lo entendió: responde acá y deja un botón opcional para Google, sin salir de la app.
+  addAction("🔎 Buscarlo en Google", "https://www.google.com/search?q=" + enc(raw), "ghost");
+  return pick(["Uy, eso no lo entendí.", "Perdón, no te entendí."]) + " Probá con: llevame a casa, poné un artista, cómo está el clima o buscame nafta cerca. Si querés, tocá el botón y lo busco en Google.";
 }
 
 async function handle(text) {
