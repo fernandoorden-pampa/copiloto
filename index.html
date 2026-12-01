@@ -2,6 +2,7 @@
 <html lang="es-AR">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-cache">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0b0f14">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -544,6 +545,12 @@ $("#save").onclick = () => { for (const k of F) cfg[k] = $("#" + k).value.trim()
 $("#clear").onclick = () => { $("#log").innerHTML = ""; $("#dlg").close(); };
 $("#mute").textContent = cfg.voice ? "🔊" : "🔇";
 add("bot", cfg.home ? greeting() + " ¿A dónde vamos hoy?" : greeting() + " Soy tu copiloto. Cargá tu nombre, tu casa, tu trabajo y tus contactos en Ajustes ⚙️ y arrancamos.");
+// Si hay una versión nueva publicada, se actualiza sola (el iPhone a veces guarda la vieja).
+const APP_VERSION = "2026-12-01-gemini";
+fetch(location.pathname + "?nocache=" + Date.now(), { cache: "no-store" }).then(r => r.text()).then(html => {
+  const v = (html.match(/APP_VERSION = "([^"]+)"/) || [])[1];
+  if (v && v !== APP_VERSION && sessionStorage.getItem("cp_reloaded") !== v) { sessionStorage.setItem("cp_reloaded", v); location.reload(); }
+}).catch(() => {});
 const q = new URLSearchParams(location.search).get("q");
 if (q) handle(q);
 if ("wakeLock" in navigator) { const lock = () => navigator.wakeLock.request("screen").catch(() => {}); lock(); document.addEventListener("visibilitychange", () => { if (!document.hidden) lock(); }); }
