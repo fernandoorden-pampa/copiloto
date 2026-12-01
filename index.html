@@ -101,6 +101,7 @@ dialog textarea{min-height:96px}
 <dialog id="dlg">
   <h2 style="margin:0 0 4px">Ajustes</h2>
   <p style="color:var(--mute);margin:0;font-size:14px">Todo se guarda solo en este teléfono. Es gratis: no usa claves ni IA paga.</p>
+  <label for="name">¿Cómo te llamo?</label><input id="name" placeholder="Fer" autocomplete="given-name">
   <label for="home">Dirección de casa</label><input id="home" placeholder="Av. Siempre Viva 742, CABA">
   <label for="work">Dirección del trabajo</label><input id="work">
   <label for="contacts">Contactos frecuentes (uno por línea: Nombre = número con código de país)</label>
@@ -122,7 +123,7 @@ dialog textarea{min-height:96px}
 const $ = s => document.querySelector(s);
 const store = { get(k, d) { try { const v = localStorage.getItem("cp_" + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
                 set(k, v) { try { localStorage.setItem("cp_" + k, JSON.stringify(v)); } catch {} } };
-const cfg = Object.assign({ home: "", work: "", contacts: "", maps: "gmaps", auto: false, conv: false, voice: true }, store.get("cfg", {}));
+const cfg = Object.assign({ name: "", home: "", work: "", contacts: "", maps: "gmaps", auto: false, conv: false, voice: true }, store.get("cfg", {}));
 if (!cfg.v || cfg.v < 2) { cfg.auto = false; }
 if (!cfg.v || cfg.v < 3) { cfg.voiceName = ""; cfg.v = 3; store.set("cfg", cfg); }
 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -391,18 +392,30 @@ const PLACES = [
 const HELP = "Podés decirme: llevame a casa, navegá a una dirección, poné un tema o artista, cómo está el clima, buscame nafta cerca, llamá a alguien, mandale un WhatsApp a alguien, cómo está el tránsito o a cuánto está el dólar.";
 
 // Saca muletillas del principio y del final: "che copiloto, ¿me podés poner música por favor?" → "poner musica"
-const FILLER = /^(che|oye|oiga|hey|ey|hola|copiloto|copi|siri|bueno|a ver|eh|este|dale|porfa|por favor|me podes|podes|podrias|me podrias|puedes|me puedes|quiero que|necesito que|me haces el favor de|haceme el favor de|y)\b\s*/;
+const FILLER = /^(che|oye|oiga|hey|ey|hola|holis|buen dia|buenos dias|buenas tardes|buenas noches|buenas|que onda|copiloto|copi|siri|bueno|a ver|eh|este|dale|porfa|por favor|me podes|podes|podrias|me podrias|puedes|me puedes|quiero que|necesito que|me haces el favor de|haceme el favor de|y)\b\s*/;
 function clean(t) { let prev; do { prev = t; t = t.replace(FILLER, ""); } while (t !== prev && t); return t.replace(/\s*\b(por favor|porfa|gracias|che)$/, "").trim(); }
+const who = () => cfg.name ? ", " + cfg.name : "";
+function greeting() {
+  const h = new Date().getHours();
+  const base = h >= 5 && h < 13 ? "¡Buen día" : h >= 13 && h < 20 ? "¡Buenas tardes" : "¡Buenas noches";
+  return base + who() + "!";
+}
+const GREET = /^(hola|holis|buenas|buen dia|buenos dias|buenas tardes|buenas noches|que onda|hey|ey|che)\b/;
 const JOKES = ["¿Qué le dijo un semáforo a otro? No me mires que me estoy cambiando.", "¿Cuál es el colmo de un taxista? Que no le den bola en una esquina.", "Fui al médico y le dije: doctor, me duele acá. Y me dijo: entonces no se toque acá."];
 
 async function understand(raw) {
   const t = clean(norm(raw));
   let m;
-  if (!t) return "¿Qué necesitás? Por ejemplo: llevame a casa, poné música o cómo está el clima.";
+  if (!t) return greeting() + " ¿En qué te ayudo? Puedo llevarte a algún lado, poner música o decirte el clima.";
   if (/^(ayuda|que podes hacer|que sabes hacer|comandos)/.test(t)) return HELP;
-  if (/^(hola|buenas|buen dia|buenas tardes|buenas noches|che|como estas|como andas|todo bien|que tal)$/.test(t) || /^(como estas|como andas|que tal)/.test(t)) return pick(["¡Hola! ¿A dónde vamos?", "¡Buenas! ¿Qué necesitás?"]);
+  if (/^(como estas|como andas|como va|que tal|todo bien|como te va)/.test(t)) return pick([`¡Muy bien${who()}! Lista para acompañarte. ¿Y vos cómo andás?`, `¡Todo bien por acá${who()}! ¿Vos cómo venís?`]);
+  if (/^(bien|muy bien|todo bien|joya|tranqui|ahi andamos|mas o menos|bien y vos)\b/.test(t)) return /mas o menos|ahi andamos/.test(t) ? "Bueno, vamos de a poco. Si querés te pongo algo de música para levantar." : pick(["¡Me alegro! ¿A dónde vamos?", "¡Buenísimo! Decime qué necesitás."]);
+  if (/cansad|sueno|me duermo|me estoy durmiendo/.test(t)) return "Ojo con el sueño al volante. Si podés, pará unos minutos a estirar las piernas. ¿Te busco una estación de servicio cerca para un café?";
+  if (/aburr/.test(t)) return "¿Te pongo música? Decime un artista o un estilo, por ejemplo rock nacional o cuarteto.";
+  if (/^(chau|nos vemos|hasta luego|me bajo|llegue|ya llegue)/.test(t)) return pick([`¡Chau${who()}! Que te vaya bárbaro.`, `¡Llegamos! Nos vemos la próxima${who()}.`]);
   if (/chiste/.test(t)) return pick(JOKES);
-  if (/^(quien sos|como te llamas|que sos)/.test(t)) return "Soy Copiloto, tu ayudante para el auto. Decime a dónde vamos o qué querés escuchar.";
+  if (/^(quien sos|como te llamas|que sos)/.test(t)) return "Soy Copiloto, tu compañera de viaje. Decime a dónde vamos o qué querés escuchar.";
+  if ((m = t.match(/^(?:me llamo|mi nombre es|decime) ([a-zñ]+)$/))) { cfg.name = tail(raw, m[1]); store.set("cfg", cfg); return `¡Un gusto, ${cfg.name}! Desde ahora te llamo así.`; }
   if (/^(gracias|genial|joya|buenisimo|de una|listo|ok|okey|perfecto)/.test(t)) return pick(["¡De nada! Manejá tranqui.", "¡Un placer!"]);
   if (/que hora es|hora es/.test(t)) return "Son las " + new Date().toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", hour12: false }) + ".";
   if (/que dia es|fecha/.test(t)) return "Hoy es " + new Date().toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "long" }) + ".";
@@ -450,6 +463,7 @@ async function handle(text) {
   add("me", text); setStatus("Dale…");
   let reply;
   try { reply = await understand(text); } catch (e) { console.error(e); reply = "Se me cortó la conexión, probá de nuevo."; }
+  if (GREET.test(norm(text)) && !/^¡/.test(reply)) reply = greeting() + " " + reply;
   setStatus("Tocá el micrófono y hablame");
   add("bot", reply); await say(reply);
   if (cfg.conv && SR && !document.hidden && !/^(Llamando|Dale, vamos|Listo, te llevo|Arrancamos)/.test(reply)) listen();
@@ -460,7 +474,7 @@ $("#mic").onclick = listen;
 $("#bar").onsubmit = e => { e.preventDefault(); const t = $("#txt").value.trim(); if (t) { $("#txt").value = ""; handle(t); } };
 document.querySelectorAll("#quick button").forEach(b => b.onclick = () => handle(b.dataset.q));
 $("#mute").onclick = () => { cfg.voice = !cfg.voice; store.set("cfg", cfg); $("#mute").textContent = cfg.voice ? "🔊" : "🔇"; if (!cfg.voice) window.speechSynthesis?.cancel(); };
-const F = ["home", "work", "contacts", "maps"];
+const F = ["name", "home", "work", "contacts", "maps"];
 function fillVoices() {
   const vs = spanishVoices().sort((a, b) => rankVoice(b) - rankVoice(a));
   $("#voiceSel").replaceChildren(el("option", { value: "", text: "Automática (la mejor disponible)" }),
@@ -473,7 +487,7 @@ $("#cfg").onclick = () => { fillVoices(); for (const k of F) $("#" + k).value = 
 $("#save").onclick = () => { for (const k of F) cfg[k] = $("#" + k).value.trim(); cfg.auto = $("#auto").checked; cfg.conv = $("#conv").checked; cfg.voiceName = $("#voiceSel").value; cfg.rate = +$("#rate").value || 1; pickVoice(); store.set("cfg", cfg); $("#dlg").close(); add("sys", "Ajustes guardados"); };
 $("#clear").onclick = () => { $("#log").innerHTML = ""; $("#dlg").close(); };
 $("#mute").textContent = cfg.voice ? "🔊" : "🔇";
-add("bot", cfg.home ? "¡Hola! ¿A dónde vamos hoy?" : "¡Hola! Soy tu copiloto. Cargá tu casa, trabajo y contactos en Ajustes ⚙️ y arrancamos.");
+add("bot", cfg.home ? greeting() + " ¿A dónde vamos hoy?" : greeting() + " Soy tu copiloto. Cargá tu nombre, tu casa, tu trabajo y tus contactos en Ajustes ⚙️ y arrancamos.");
 const q = new URLSearchParams(location.search).get("q");
 if (q) handle(q);
 if ("wakeLock" in navigator) { const lock = () => navigator.wakeLock.request("screen").catch(() => {}); lock(); document.addEventListener("visibilitychange", () => { if (!document.hidden) lock(); }); }
