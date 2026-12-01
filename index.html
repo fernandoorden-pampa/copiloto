@@ -111,6 +111,7 @@ dialog textarea{min-height:96px}
   <textarea id="contacts" placeholder="Mamá = +5491112345678&#10;Juan = +5493511234567"></textarea>
   <label for="voiceSel">Voz del copiloto</label>
   <div class="row" style="margin-top:0"><select id="voiceSel" style="flex:1"></select><button class="ghost" id="voiceTest" type="button">Probar</button></div>
+  <p class="note" id="voiceInfo" style="margin:6px 0 0"></p>
   <label for="rate">Velocidad de la voz</label>
   <select id="rate"><option value="0.9">Más lenta</option><option value="1">Normal</option><option value="1.1">Más rápida</option></select>
   <p class="note" style="margin:6px 0 0">Para una voz más natural: en el iPhone andá a Ajustes › Accesibilidad › Contenido leído › Voces › Español y descargá una voz "mejorada" o "premium" (por ejemplo Paulina o Mónica). Después elegila acá.</p>
@@ -171,31 +172,53 @@ function speakable(text) {
     .replace(/km\/h/g, "kilómetros por hora").replace(/[*_#`"“”]/g, "").replace(/\s·\s/g, ", ");
 }
 // Safari en iPhone solo deja hablar si la primera frase arranca con un toque del usuario.
-let voiceUnlocked = false;
+// Safari en iPhone solo deja hablar si la primera frase arranca dentro de un toque del usuario,
+// sin esperas en el medio. Por eso say() llama a speak() en el acto.
+let voiceUnlocked = false, lastVoiceError = "";
 function unlockVoice() {
   if (voiceUnlocked || !("speechSynthesis" in window)) return;
-  const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u);
-  voiceUnlocked = true; pickVoice();
+  voiceUnlocked = true;
+  pickVoice();
+  const u = new SpeechSynthesisUtterance("."); u.rate = 2; u.volume = 0.01; u.lang = "es-AR";
+  speechSynthesis.speak(u);
 }
 document.addEventListener("pointerdown", unlockVoice, { capture: true });
+document.addEventListener("touchend", unlockVoice, { capture: true });
 document.addEventListener("keydown", unlockVoice, { capture: true });
-function say(text) {
-  return new Promise(async res => {
-    if (!cfg.voice || !("speechSynthesis" in window)) return res();
-    if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
-    await new Promise(r => setTimeout(r, 250)); // deja que el micrófono suelte el audio antes de hablar
-    speechSynthesis.resume();
+function utter(text, voice) {
+  const u = new SpeechSynthesisUtterance(text);
+  if (voice) { u.voice = voice; u.lang = voice.lang; } else u.lang = "es-AR";
+  u.rate = cfg.rate || 1; u.pitch = 1.08;
+  return u;
+}
+function say(text, force) {
+  return new Promise(res => {
+    if ((!cfg.voice && !force) || !("speechSynthesis" in window)) return res();
+    if (!esVoice) pickVoice();
+    const synth = window.speechSynthesis;
+    if (synth.speaking || synth.pending) synth.cancel();
+    if (synth.paused) synth.resume();
     // Frase por frase: con pausas cortas suena menos robótico.
-    const parts = speakable(text).match(/[^.!?]+[.!?]*/g) || [text];
+    const parts = (speakable(text).match(/[^.!?]+[.!?]*/g) || [text]).map(x => x.trim()).filter(Boolean);
+    let done = false; const finish = () => { if (!done) { done = true; res(); } };
     parts.forEach((part, i) => {
-      const u = new SpeechSynthesisUtterance(part.trim());
-      u.lang = esVoice?.lang || "es-AR"; if (esVoice) u.voice = esVoice;
-      u.rate = cfg.rate || 1; u.pitch = 1.08;
-      if (i === parts.length - 1) u.onend = u.onerror = () => res();
-      speechSynthesis.speak(u);
+      const u = utter(part, esVoice);
+      u.onerror = e => {
+        lastVoiceError = e.error || "error";
+        // Si la voz elegida falla, repite sin voz fija (la del sistema en español).
+        if (i === 0 && esVoice && e.error !== "interrupted" && e.error !== "canceled") { synth.cancel(); parts.forEach(p2 => synth.speak(utter(p2, null))); }
+        if (i === parts.length - 1) finish();
+      };
+      if (i === parts.length - 1) u.onend = finish;
+      synth.speak(u);
     });
-    setTimeout(res, 20000);
+    setTimeout(finish, 20000);
   });
+}
+function voiceStatus() {
+  if (!("speechSynthesis" in window)) return "Este navegador no tiene voz.";
+  const n = spanishVoices().length;
+  return `Voces en español encontradas: ${n}. Usando: ${esVoice ? esVoice.name + " (" + esVoice.lang + ")" : "la del sistema"}.` + (lastVoiceError ? ` Último error: ${lastVoiceError}.` : "");
 }
 
 // ---------- Voz: escuchar (dictado del iPhone, gratis) ----------
@@ -555,23 +578,32 @@ async function handle(text) {
 $("#mic").onclick = listen;
 $("#bar").onsubmit = e => { e.preventDefault(); const t = $("#txt").value.trim(); if (t) { $("#txt").value = ""; handle(t); } };
 document.querySelectorAll("#quick button").forEach(b => b.onclick = () => handle(b.dataset.q));
-$("#mute").onclick = () => { cfg.voice = !cfg.voice; store.set("cfg", cfg); $("#mute").textContent = cfg.voice ? "🔊" : "🔇"; if (!cfg.voice) window.speechSynthesis?.cancel(); };
+$("#mute").onclick = () => { cfg.voice = !cfg.voice; store.set("cfg", cfg); $("#mute").textContent = cfg.voice ? "🔊" : "🔇"; if (!cfg.voice) window.speechSynthesis?.cancel(); else say("Voz activada."); };
 const F = ["gkey", "name", "home", "work", "contacts", "maps"];
 function fillVoices() {
+  setTimeout(() => { $("#voiceInfo").textContent = voiceStatus(); }, 50);
   const vs = spanishVoices().sort((a, b) => rankVoice(b) - rankVoice(a));
   $("#voiceSel").replaceChildren(el("option", { value: "", text: "Automática (la mejor disponible)" }),
     ...vs.map(v => el("option", { value: v.voiceURI, text: `${v.name} (${v.lang})${/premium|enhanced/i.test(v.voiceURI) ? " · mejorada" : ""}` })));
   $("#voiceSel").value = cfg.voiceName && vs.some(v => v.voiceURI === cfg.voiceName) ? cfg.voiceName : "";
   $("#rate").value = String(cfg.rate || 1);
 }
-$("#voiceTest").onclick = () => { const keep = esVoice, keepRate = cfg.rate; esVoice = spanishVoices().find(v => v.voiceURI === $("#voiceSel").value) || (pickVoice(), esVoice); cfg.rate = +$("#rate").value; const was = cfg.voice; cfg.voice = true; say("¡Hola! Soy tu copiloto. ¿A dónde vamos hoy?").then(() => { cfg.voice = was; }); esVoice = keep; cfg.rate = keepRate; };
+$("#voiceTest").onclick = () => {
+  voiceUnlocked = true;
+  const keep = esVoice, keepRate = cfg.rate;
+  esVoice = spanishVoices().find(v => v.voiceURI === $("#voiceSel").value) || keep;
+  cfg.rate = +$("#rate").value;
+  say("¡Hola! Soy tu copiloto. ¿A dónde vamos hoy?", true).then(() => { $("#voiceInfo").textContent = voiceStatus(); });
+  esVoice = keep; cfg.rate = keepRate;
+  $("#voiceInfo").textContent = voiceStatus();
+};
 $("#cfg").onclick = () => { fillVoices(); for (const k of F) $("#" + k).value = cfg[k]; $("#auto").checked = cfg.auto; $("#conv").checked = cfg.conv; $("#dlg").showModal(); };
 $("#save").onclick = () => { for (const k of F) cfg[k] = $("#" + k).value.trim(); cfg.auto = $("#auto").checked; cfg.conv = $("#conv").checked; cfg.gkey = cfg.gkey.replace(/\s+/g, ""); geminiModels = null; cfg.voiceName = $("#voiceSel").value; cfg.rate = +$("#rate").value || 1; pickVoice(); store.set("cfg", cfg); $("#dlg").close(); add("sys", "Ajustes guardados"); };
 $("#clear").onclick = () => { $("#log").innerHTML = ""; $("#dlg").close(); };
 $("#mute").textContent = cfg.voice ? "🔊" : "🔇";
 add("bot", cfg.home ? greeting() + " ¿A dónde vamos hoy?" : greeting() + " Soy tu copiloto. Cargá tu nombre, tu casa, tu trabajo y tus contactos en Ajustes ⚙️ y arrancamos.");
 // Si hay una versión nueva publicada, se actualiza sola (el iPhone a veces guarda la vieja).
-const APP_VERSION = "2026-12-01-voz2";
+const APP_VERSION = "2026-12-01-voz3";
 fetch(location.pathname + "?nocache=" + Date.now(), { cache: "no-store" }).then(r => r.text()).then(html => {
   const v = (html.match(/APP_VERSION = "([^"]+)"/) || [])[1];
   if (v && v !== APP_VERSION && sessionStorage.getItem("cp_reloaded") !== v) { sessionStorage.setItem("cp_reloaded", v); location.reload(); }
