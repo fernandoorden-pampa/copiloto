@@ -112,6 +112,7 @@ dialog textarea{min-height:96px}
   <label for="voiceSel">Voz del copiloto</label>
   <div class="row" style="margin-top:0"><select id="voiceSel" style="flex:1"></select><button class="ghost" id="voiceTest" type="button">Probar</button></div>
   <p class="note" id="voiceInfo" style="margin:6px 0 0"></p>
+  <div class="row"><input type="checkbox" id="gvoice"><label for="gvoice" style="margin:0;color:var(--ink)">Voz argentina con Gemini (usa tu clave; si falla, habla la voz del iPhone)</label></div>
   <label for="rate">Velocidad de la voz</label>
   <select id="rate"><option value="0.9">Más lenta</option><option value="1">Normal</option><option value="1.1">Más rápida</option></select>
   <p class="note" style="margin:6px 0 0">Para una voz más natural: en el iPhone andá a Ajustes › Accesibilidad › Contenido leído › Voces › Español y descargá una voz "mejorada" o "premium" (por ejemplo Paulina o Mónica). Después elegila acá.</p>
@@ -150,7 +151,12 @@ let esVoice = null;
 // Voces femeninas conocidas en iPhone, Mac, Android y Windows. Las masculinas se evitan.
 const FEMALE = /paulina|monica|mónica|marisol|isabela|soledad|angelica|angélica|francisca|esperanza|luciana|valeria|elvira|helena|laura|sabina|dalia|elena|lucia|lucía|camila|ximena|female|mujer|google español/i;
 const MALE = /diego|jorge|juan|carlos|pablo|raul|raúl|eddy|reed|rocko|grandpa|alvaro|álvaro|jorge|tomas|tomás|male\b/i;
-function spanishVoices() { return (window.speechSynthesis?.getVoices?.() || []).filter(v => v.lang?.toLowerCase().startsWith("es")); }
+function spanishVoices() {
+  const all = (window.speechSynthesis?.getVoices?.() || []).filter(v => v.lang?.toLowerCase().startsWith("es"));
+  const best = new Map();
+  for (const v of all) { const k = v.name + "|" + v.lang; if (!best.has(k) || rankVoice(v) > rankVoice(best.get(k))) best.set(k, v); }
+  return [...best.values()];
+}
 function rankVoice(v) {
   let s = 0;
   const lang = v.lang.replace("_", "-").toLowerCase();
@@ -195,7 +201,66 @@ function utter(text, voice) {
   u.rate = cfg.rate || 1; u.pitch = 1.08;
   return u;
 }
+// ---------- Voz argentina con Gemini (texto a voz de Google, con la misma clave gratis) ----------
+// Safari en iPhone solo reproduce audio si el reproductor se "despertó" con un toque: se usa siempre el mismo.
+const player = new Audio(); player.preload = "auto"; player.setAttribute("playsinline", "");
+let playerUnlocked = false, ttsModel = null;
+const SILENT_WAV = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA=";
+function unlockPlayer() { if (playerUnlocked) return; playerUnlocked = true; player.src = SILENT_WAV; player.play().catch(() => { playerUnlocked = false; }); }
+document.addEventListener("pointerdown", unlockPlayer, { capture: true });
+document.addEventListener("touchend", unlockPlayer, { capture: true });
+function pcmToWav(b64, rate = 24000) {
+  const pcm = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+  const buf = new ArrayBuffer(44 + pcm.length), v = new DataView(buf);
+  const w = (o, str) => [...str].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, "RIFF"); v.setUint32(4, 36 + pcm.length, true); w(8, "WAVE"); w(12, "fmt "); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, pcm.length, true);
+  new Uint8Array(buf, 44).set(pcm);
+  return URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
+}
+async function geminiTtsModel() {
+  if (ttsModel) return ttsModel;
+  const res = await fetch(GEMINI + "models?pageSize=200", { headers: { "x-goog-api-key": cfg.gkey } });
+  if (!res.ok) throw await apiError(res);
+  const ver = n => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0);
+  const ms = ((await res.json()).models || []).map(m => m.name.replace("models/", "")).filter(n => /tts/.test(n));
+  ttsModel = ms.sort((a, b) => (/flash/.test(b) - /flash/.test(a)) || ver(b) - ver(a))[0];
+  if (!ttsModel) throw new Error("Tu clave no tiene el modelo de voz de Gemini.");
+  return ttsModel;
+}
+async function geminiSpeak(text) {
+  const model = await geminiTtsModel();
+  const res = await fetch(GEMINI + "models/" + model + ":generateContent", {
+    method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": cfg.gkey },
+    body: JSON.stringify({
+      contents: [{ parts: [{ text: "Leé esto como una mujer argentina de Córdoba o Buenos Aires, con acento rioplatense bien marcado (la ll y la y como sh), tono cálido, natural y simpático, a ritmo de charla: " + text }] }],
+      generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } } } },
+    }),
+  });
+  if (!res.ok) throw await apiError(res);
+  const part = (await res.json()).candidates?.[0]?.content?.parts?.find(p => p.inlineData?.data);
+  if (!part) throw new Error("Gemini no devolvió audio.");
+  const rate = +(part.inlineData.mimeType.match(/rate=(\d+)/) || [])[1] || 24000;
+  const url = pcmToWav(part.inlineData.data, rate);
+  player.src = url; player.playbackRate = cfg.rate || 1;
+  await player.play();
+  await new Promise(r => { player.onended = player.onerror = r; setTimeout(r, 60000); });
+  URL.revokeObjectURL(url);
+}
+let ttsWarned = false;
 function say(text, force) {
+  if ((cfg.voice || force) && cfg.gvoice && cfg.gkey && playerUnlocked) {
+    window.speechSynthesis?.cancel();
+    return geminiSpeak(speakable(text)).catch(e => {
+      console.error(e); lastVoiceError = "Gemini: " + e.message.slice(0, 120);
+      if (!ttsWarned) { ttsWarned = true; add("sys", "La voz de Gemini no respondió (" + e.message.slice(0, 120) + "). Uso la voz del iPhone."); }
+      return webSay(text, force);
+    });
+  }
+  return webSay(text, force);
+}
+function webSay(text, force) {
   return new Promise(res => {
     if ((!cfg.voice && !force) || !("speechSynthesis" in window)) return res();
     if (!esVoice) pickVoice();
@@ -602,13 +667,13 @@ $("#voiceTest").onclick = () => {
   esVoice = keep; cfg.rate = keepRate;
   $("#voiceInfo").textContent = voiceStatus();
 };
-$("#cfg").onclick = () => { fillVoices(); for (const k of F) $("#" + k).value = cfg[k]; $("#auto").checked = cfg.auto; $("#conv").checked = cfg.conv; $("#dlg").showModal(); };
-$("#save").onclick = () => { for (const k of F) cfg[k] = $("#" + k).value.trim(); cfg.auto = $("#auto").checked; cfg.conv = $("#conv").checked; cfg.gkey = cfg.gkey.replace(/\s+/g, ""); geminiModels = null; cfg.voiceName = $("#voiceSel").value; cfg.rate = +$("#rate").value || 1; pickVoice(); store.set("cfg", cfg); $("#dlg").close(); add("sys", "Ajustes guardados"); };
+$("#cfg").onclick = () => { fillVoices(); $("#gvoice").checked = !!cfg.gvoice; for (const k of F) $("#" + k).value = cfg[k]; $("#auto").checked = cfg.auto; $("#conv").checked = cfg.conv; $("#dlg").showModal(); };
+$("#save").onclick = () => { for (const k of F) cfg[k] = $("#" + k).value.trim(); cfg.auto = $("#auto").checked; cfg.conv = $("#conv").checked; cfg.gkey = cfg.gkey.replace(/\s+/g, ""); geminiModels = null; cfg.voiceName = $("#voiceSel").value; cfg.gvoice = $("#gvoice").checked; cfg.rate = +$("#rate").value || 1; pickVoice(); store.set("cfg", cfg); $("#dlg").close(); add("sys", "Ajustes guardados"); };
 $("#clear").onclick = () => { $("#log").innerHTML = ""; $("#dlg").close(); };
 $("#mute").textContent = cfg.voice ? "🔊" : "🔇";
 add("bot", cfg.home ? greeting() + " ¿A dónde vamos hoy?" : greeting() + " Soy tu copiloto. Cargá tu nombre, tu casa, tu trabajo y tus contactos en Ajustes ⚙️ y arrancamos.");
 // Si hay una versión nueva publicada, se actualiza sola (el iPhone a veces guarda la vieja).
-const APP_VERSION = "2026-12-01-voz4";
+const APP_VERSION = "2026-12-01-voz5";
 fetch(location.pathname + "?nocache=" + Date.now(), { cache: "no-store" }).then(r => r.text()).then(html => {
   const v = (html.match(/APP_VERSION = "([^"]+)"/) || [])[1];
   if (v && v !== APP_VERSION && sessionStorage.getItem("cp_reloaded") !== v) { sessionStorage.setItem("cp_reloaded", v); location.reload(); }
