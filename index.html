@@ -34,6 +34,8 @@ body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.45 system-ui,-ap
 .big{font-size:56px;font-weight:700;line-height:1}
 .rows div{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #22303d;font-size:17px}
 .note{color:var(--mute);font-size:14px}
+#start{position:fixed;inset:0;z-index:50;background:#0b0f14ee;display:grid;place-items:center;text-align:center;font-size:24px;cursor:pointer}
+#start[hidden]{display:none}
 @media (max-width:820px) and (orientation:portrait){
   body{flex-direction:column}
   #side{flex:0 0 46dvh;border-left:0;border-top:1px solid #1e2a36;order:-1}
@@ -99,6 +101,7 @@ dialog textarea{min-height:96px}
   <div id="pane"></div>
 </aside>
 
+<div id="start" role="button" tabindex="0" aria-label="Arrancar Copiloto"><div><div style="font-size:64px">🚗</div><b>Tocá para arrancar</b><p class="note">Así el iPhone deja hablar a Copiloto.</p></div></div>
 <dialog id="dlg">
   <h2 style="margin:0 0 4px">Ajustes</h2>
   <p style="color:var(--mute);margin:0;font-size:14px">Todo se guarda solo en este teléfono. Es gratis: no usa claves ni IA paga.</p>
@@ -192,9 +195,9 @@ function unlockVoice() {
   const u = new SpeechSynthesisUtterance("."); u.rate = 2; u.volume = 0.01; u.lang = "es-AR";
   speechSynthesis.speak(u);
 }
-document.addEventListener("pointerdown", unlockVoice, { capture: true });
-document.addEventListener("touchend", unlockVoice, { capture: true });
-document.addEventListener("keydown", unlockVoice, { capture: true });
+const notMic = fn => e => { if (!e.target?.closest?.("#mic,#start")) fn(); };
+document.addEventListener("pointerdown", notMic(unlockVoice), { capture: true });
+document.addEventListener("keydown", notMic(unlockVoice), { capture: true });
 function utter(text, voice) {
   const u = new SpeechSynthesisUtterance(text);
   if (voice) { u.voice = voice; u.lang = voice.lang; } else u.lang = "es-AR";
@@ -206,9 +209,15 @@ function utter(text, voice) {
 const player = new Audio(); player.preload = "auto"; player.setAttribute("playsinline", "");
 let playerUnlocked = false, ttsModel = null;
 const SILENT_WAV = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA=";
-function unlockPlayer() { if (playerUnlocked) return; playerUnlocked = true; player.src = SILENT_WAV; player.play().catch(() => { playerUnlocked = false; }); }
-document.addEventListener("pointerdown", unlockPlayer, { capture: true });
-document.addEventListener("touchend", unlockPlayer, { capture: true });
+function unlockPlayer() { if (playerUnlocked) return; playerUnlocked = true; player.src = SILENT_WAV; player.play().then(() => { player.pause(); }).catch(() => { playerUnlocked = false; }); }
+document.addEventListener("pointerdown", notMic(unlockPlayer), { capture: true });
+// Corta todo lo que esté sonando (voz del iPhone y audio de Gemini) y suelta el parlante.
+let speakToken = 0;
+function stopAudio() {
+  speakToken++;
+  try { window.speechSynthesis?.cancel(); } catch {}
+  try { player.pause(); player.onended?.(); player.removeAttribute("src"); player.load(); } catch {}
+}
 function pcmToWav(b64, rate = 24000) {
   const pcm = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
   const buf = new ArrayBuffer(44 + pcm.length), v = new DataView(buf);
@@ -229,7 +238,9 @@ async function geminiTtsModel() {
   if (!ttsModel) throw new Error("Tu clave no tiene el modelo de voz de Gemini.");
   return ttsModel;
 }
+let geminiVoiceOff = false;
 async function geminiSpeak(text) {
+  const token = speakToken;
   const model = await geminiTtsModel();
   const res = await fetch(GEMINI + "models/" + model + ":generateContent", {
     method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": cfg.gkey },
@@ -242,18 +253,20 @@ async function geminiSpeak(text) {
   const part = (await res.json()).candidates?.[0]?.content?.parts?.find(p => p.inlineData?.data);
   if (!part) throw new Error("Gemini no devolvió audio.");
   const rate = +(part.inlineData.mimeType.match(/rate=(\d+)/) || [])[1] || 24000;
+  if (token !== speakToken || listening) return; // el conductor ya empezó a hablar
   const url = pcmToWav(part.inlineData.data, rate);
   player.src = url; player.playbackRate = cfg.rate || 1;
   await player.play();
-  await new Promise(r => { player.onended = player.onerror = r; setTimeout(r, 60000); });
+  await new Promise(r => { player.onended = player.onerror = () => { player.onended = player.onerror = null; r(); }; setTimeout(r, 60000); });
   URL.revokeObjectURL(url);
 }
 let ttsWarned = false;
 function say(text, force) {
-  if ((cfg.voice || force) && cfg.gvoice && cfg.gkey && playerUnlocked) {
+  if ((cfg.voice || force) && cfg.gvoice && cfg.gkey && playerUnlocked && !geminiVoiceOff) {
     window.speechSynthesis?.cancel();
     return geminiSpeak(speakable(text)).catch(e => {
       console.error(e); lastVoiceError = "Gemini: " + e.message.slice(0, 120);
+      if (e.status === 429 || e.status === 403 || e.status === 404 || e.status === 400) geminiVoiceOff = true; // no insiste y no demora las próximas respuestas
       if (!ttsWarned) { ttsWarned = true; add("sys", "La voz de Gemini no respondió (" + e.message.slice(0, 120) + "). Uso la voz del iPhone."); }
       return webSay(text, force);
     });
@@ -296,15 +309,33 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, listening = false;
 function listen() {
   if (!SR) { add("sys", "Acá no puedo usar el micrófono directo. Tocá el cuadro de texto y usá el micrófono del teclado."); $("#txt").focus(); return; }
-  if (listening) { rec.stop(); return; }
-  window.speechSynthesis?.cancel();
-  rec = new SR(); rec.lang = "es-AR"; rec.interimResults = true; rec.continuous = false;
-  let heard = "";
-  rec.onresult = e => { heard = [...e.results].map(r => r[0].transcript).join(""); $("#hint").textContent = heard; };
-  rec.onerror = e => { if (e.error !== "no-speech" && e.error !== "aborted") add("sys", "Micrófono: " + e.error); };
-  rec.onend = () => { listening = false; $("#mic").classList.remove("on"); $("#hint").textContent = ""; if (heard.trim()) handle(heard.trim()); else setStatus("Tocá el micrófono y hablame"); };
-  rec.start(); listening = true; $("#mic").classList.add("on"); setStatus("Te escucho…");
+  if (listening) { try { rec.stop(); } catch {} return; }
+  stopAudio();
+  rec = new SR(); rec.lang = "es-AR"; rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
+  let heard = "", done = false, quiet = null;
+  const finish = () => {
+    if (done) return; done = true; clearTimeout(quiet);
+    listening = false; $("#mic").classList.remove("on"); $("#hint").textContent = "";
+    const t = heard.trim();
+    if (t) handle(t); else setStatus("Tocá el micrófono y hablame");
+  };
+  // Safari en iPhone a veces no corta solo: si pasan 1,5 s sin palabras nuevas, se da por terminado.
+  const armQuiet = () => { clearTimeout(quiet); quiet = setTimeout(() => { try { rec.stop(); } catch {} setTimeout(finish, 600); }, heard ? 1500 : 7000); };
+  rec.onresult = e => {
+    let text = "";
+    for (let i = 0; i < e.results.length; i++) text += e.results[i][0].transcript;
+    heard = text; $("#hint").textContent = heard; armQuiet();
+  };
+  rec.onerror = e => {
+    if (e.error === "no-speech") add("sys", "No te escuché. Tocá el micrófono y hablá de nuevo.");
+    else if (e.error === "not-allowed" || e.error === "service-not-allowed") add("sys", "El iPhone no le dio permiso al micrófono. Andá a Ajustes › Safari › Micrófono y elegí Permitir.");
+    else if (e.error !== "aborted") add("sys", "Micrófono: " + e.error);
+  };
+  rec.onend = finish;
+  try { rec.start(); } catch (e) { add("sys", "No pude abrir el micrófono: " + e.message); return; }
+  listening = true; $("#mic").classList.add("on"); setStatus("Te escucho…"); armQuiet();
 }
+
 
 // ---------- Utilidades ----------
 const norm = t => t.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[¿?¡!.,;]/g, " ").replace(/\s+/g, " ").trim();
@@ -641,7 +672,7 @@ async function handle(text) {
   if (GREET.test(norm(text)) && !/^¡/.test(reply)) reply = greeting() + " " + reply;
   setStatus("Tocá el micrófono y hablame");
   add("bot", reply); await say(reply);
-  if (cfg.conv && SR && !document.hidden && !/^(Llamando|Dale, vamos|Listo, te llevo|Arrancamos)/.test(reply)) listen();
+  if (cfg.conv && SR && !document.hidden && !listening && !/^(Te dejo la llamada|Le dejé listo|¡Chau|¡Llegamos)/.test(reply)) setTimeout(() => { if (!listening) listen(); }, 500);
 }
 
 // ---------- Eventos ----------
@@ -673,11 +704,18 @@ $("#clear").onclick = () => { $("#log").innerHTML = ""; $("#dlg").close(); };
 $("#mute").textContent = cfg.voice ? "🔊" : "🔇";
 add("bot", cfg.home ? greeting() + " ¿A dónde vamos hoy?" : greeting() + " Soy tu copiloto. Cargá tu nombre, tu casa, tu trabajo y tus contactos en Ajustes ⚙️ y arrancamos.");
 // Si hay una versión nueva publicada, se actualiza sola (el iPhone a veces guarda la vieja).
-const APP_VERSION = "2026-12-01-voz5";
+const APP_VERSION = "2026-12-01-mic6";
 fetch(location.pathname + "?nocache=" + Date.now(), { cache: "no-store" }).then(r => r.text()).then(html => {
   const v = (html.match(/APP_VERSION = "([^"]+)"/) || [])[1];
   if (v && v !== APP_VERSION && sessionStorage.getItem("cp_reloaded") !== v) { sessionStorage.setItem("cp_reloaded", v); location.reload(); }
 }).catch(() => {});
+$("#start").onclick = () => {
+  unlockPlayer();
+  $("#start").hidden = true;
+  const first = $("#log .bot")?.textContent || "¡Hola!";
+  // Hablar ya, dentro del toque, desbloquea la voz del iPhone.
+  voiceUnlocked = true; pickVoice(); webSay(first); // con la voz del sistema: sale al instante y desbloquea la voz
+};
 const q = new URLSearchParams(location.search).get("q");
 if (q) handle(q);
 if ("wakeLock" in navigator) { const lock = () => navigator.wakeLock.request("screen").catch(() => {}); lock(); document.addEventListener("visibilitychange", () => { if (!document.hidden) lock(); }); }
