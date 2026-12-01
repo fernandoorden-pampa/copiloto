@@ -170,10 +170,21 @@ function speakable(text) {
   return text.replace(/(\d+)°/g, "$1 grados").replace(/(\d+)%/g, "$1 por ciento").replace(/\$\s?(\d+)/g, "$1 pesos")
     .replace(/km\/h/g, "kilómetros por hora").replace(/[*_#`"“”]/g, "").replace(/\s·\s/g, ", ");
 }
+// Safari en iPhone solo deja hablar si la primera frase arranca con un toque del usuario.
+let voiceUnlocked = false;
+function unlockVoice() {
+  if (voiceUnlocked || !("speechSynthesis" in window)) return;
+  const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u);
+  voiceUnlocked = true; pickVoice();
+}
+document.addEventListener("pointerdown", unlockVoice, { capture: true });
+document.addEventListener("keydown", unlockVoice, { capture: true });
 function say(text) {
-  return new Promise(res => {
+  return new Promise(async res => {
     if (!cfg.voice || !("speechSynthesis" in window)) return res();
-    speechSynthesis.cancel();
+    if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
+    await new Promise(r => setTimeout(r, 250)); // deja que el micrófono suelte el audio antes de hablar
+    speechSynthesis.resume();
     // Frase por frase: con pausas cortas suena menos robótico.
     const parts = speakable(text).match(/[^.!?]+[.!?]*/g) || [text];
     parts.forEach((part, i) => {
@@ -468,18 +479,24 @@ async function understand(raw) {
 const GEMINI = "https://generativelanguage.googleapis.com/v1beta/";
 const talk = []; // últimos turnos, para que la charla tenga memoria mientras la app está abierta
 function remember(role, text) { talk.push({ role, parts: [{ text }] }); while (talk.length > 16) talk.shift(); }
-async function geminiModel() {
-  if (cfg.gmodel) return cfg.gmodel;
-  // Elige el modelo "flash" estable más nuevo que la clave tenga disponible (los nombres cambian con el tiempo).
+let geminiModels = null;
+async function geminiCandidates() {
+  if (geminiModels) return geminiModels;
   const res = await fetch(GEMINI + "models?pageSize=200", { headers: { "x-goog-api-key": cfg.gkey } });
-  if (!res.ok) throw Object.assign(new Error("models"), { status: res.status });
-  const ms = ((await res.json()).models || []).filter(m => (m.supportedGenerationMethods || []).includes("generateContent")).map(m => m.name.replace("models/", ""));
+  if (!res.ok) throw await apiError(res);
+  const ms = ((await res.json()).models || []).filter(m => (m.supportedGenerationMethods || []).includes("generateContent")).map(m => m.name.replace("models/", ""))
+    .filter(n => /^gemini/.test(n) && !/image|tts|audio|live|embedding|vision|thinking-exp|computer/.test(n));
   const ver = n => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0);
-  const pickFrom = re => ms.filter(n => re.test(n)).sort((a, b) => ver(b) - ver(a))[0];
-  cfg.gmodel = pickFrom(/^gemini-[\d.]+-flash$/) || pickFrom(/^gemini-[\d.]+-flash-lite$/) || pickFrom(/flash/) || ms.find(n => n.startsWith("gemini")) || "";
-  store.set("cfg", cfg);
-  if (!cfg.gmodel) throw new Error("sin modelo");
-  return cfg.gmodel;
+  const rank = n => (/-flash$/.test(n) ? 0 : /-flash-lite$/.test(n) ? 1 : /flash/.test(n) ? 2 : 3) * 100 - ver(n) + (/preview|exp/.test(n) ? 50 : 0);
+  geminiModels = ms.sort((x, y) => rank(x) - rank(y));
+  if (cfg.gmodel && geminiModels.includes(cfg.gmodel)) geminiModels = [cfg.gmodel, ...geminiModels.filter(n => n !== cfg.gmodel)];
+  if (!geminiModels.length) throw Object.assign(new Error("La clave no tiene modelos de Gemini disponibles."), { status: 0 });
+  return geminiModels;
+}
+async function apiError(res) {
+  let msg = "";
+  try { msg = (await res.json()).error?.message || ""; } catch {}
+  return Object.assign(new Error(msg || "HTTP " + res.status), { status: res.status });
 }
 function chatSystem() {
   return `Sos Copiloto, una compañera de viaje con voz femenina que charla con ${cfg.name || "el conductor"} mientras maneja en Argentina.
@@ -489,32 +506,40 @@ Podés charlar de cualquier tema: fútbol, noticias, historia, curiosidades, rec
 Si algo requiere leer mucho o mirar la pantalla, proponé dejarlo para cuando estacione. Cuidá la seguridad: si nota cansancio, sugerí parar.
 Fecha y hora: ${new Date().toLocaleString("es-AR")}.`;
 }
-async function askGemini(withSearch) {
-  const model = await geminiModel();
+async function askGemini(model, withSearch) {
   const body = { system_instruction: { parts: [{ text: chatSystem() }] }, contents: talk, generationConfig: { temperature: 0.9, maxOutputTokens: 2048 } };
   if (withSearch) body.tools = [{ google_search: {} }];
   const res = await fetch(GEMINI + "models/" + model + ":generateContent", { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": cfg.gkey }, body: JSON.stringify(body) });
-  if (!res.ok) throw Object.assign(new Error("gemini " + res.status), { status: res.status });
+  if (!res.ok) throw await apiError(res);
   const data = await res.json();
   return (data.candidates?.[0]?.content?.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join(" ").replace(/[*_#`]/g, "").trim();
 }
 async function chat(raw) {
   remember("user", raw);
   setStatus("Pensando…");
-  let text = "";
+  let text = "", last = null;
   try {
-    try { text = await askGemini(true); }
-    catch (e) { if (e.status === 404) { cfg.gmodel = ""; store.set("cfg", cfg); } if (e.status === 400 || e.status === 404 || e.status === 403) text = await askGemini(false); else throw e; }
-  } catch (e) {
-    console.error(e); talk.pop();
-    if (e.status === 400 || e.status === 401 || e.status === 403) return "La clave de Gemini no anda. Revisala en Ajustes.";
-    if (e.status === 429) return "Uy, se me agotaron las charlas gratis por ahora. Probá de nuevo en un rato.";
-    return "Se me cortó la conexión con Gemini, probá de nuevo.";
+    // Prueba modelo por modelo: primero con búsqueda de Google, después sin (en el plan gratis la búsqueda tiene menos cupo).
+    outer: for (const model of (await geminiCandidates()).slice(0, 4)) {
+      for (const withSearch of [true, false]) {
+        try { text = await askGemini(model, withSearch); if (cfg.gmodel !== model) { cfg.gmodel = model; store.set("cfg", cfg); } last = null; break outer; }
+        catch (e) { last = e; if (e.status === 401 || /API key not valid|API_KEY_INVALID/i.test(e.message)) break outer; }
+      }
+    }
+  } catch (e) { last = e; }
+  if (last) {
+    console.error(last); talk.pop();
+    add("sys", "Gemini respondió: " + (last.status ? last.status + " · " : "") + last.message.slice(0, 220));
+    if (last.status === 401 || /API key not valid|API_KEY_INVALID/i.test(last.message)) return "La clave de Gemini no es válida. Revisala en Ajustes, sin espacios al principio ni al final.";
+    if (last.status === 403) return "Google no habilitó esa clave para Gemini. Creala de nuevo en AI Studio y pegala en Ajustes.";
+    if (last.status === 429) return "Google me frenó por límite de uso gratis. Probá de nuevo en un minuto.";
+    return "No me pude conectar con Gemini, probá de nuevo.";
   }
   if (!text) { talk.pop(); return "Me quedé sin palabras con esa. ¿Me lo preguntás de otra forma?"; }
   remember("model", text);
   return text;
 }
+
 
 async function handle(text) {
   add("me", text); setStatus("Dale…");
@@ -541,12 +566,12 @@ function fillVoices() {
 }
 $("#voiceTest").onclick = () => { const keep = esVoice, keepRate = cfg.rate; esVoice = spanishVoices().find(v => v.voiceURI === $("#voiceSel").value) || (pickVoice(), esVoice); cfg.rate = +$("#rate").value; const was = cfg.voice; cfg.voice = true; say("¡Hola! Soy tu copiloto. ¿A dónde vamos hoy?").then(() => { cfg.voice = was; }); esVoice = keep; cfg.rate = keepRate; };
 $("#cfg").onclick = () => { fillVoices(); for (const k of F) $("#" + k).value = cfg[k]; $("#auto").checked = cfg.auto; $("#conv").checked = cfg.conv; $("#dlg").showModal(); };
-$("#save").onclick = () => { for (const k of F) cfg[k] = $("#" + k).value.trim(); cfg.auto = $("#auto").checked; cfg.conv = $("#conv").checked; cfg.voiceName = $("#voiceSel").value; cfg.rate = +$("#rate").value || 1; pickVoice(); store.set("cfg", cfg); $("#dlg").close(); add("sys", "Ajustes guardados"); };
+$("#save").onclick = () => { for (const k of F) cfg[k] = $("#" + k).value.trim(); cfg.auto = $("#auto").checked; cfg.conv = $("#conv").checked; cfg.gkey = cfg.gkey.replace(/\s+/g, ""); geminiModels = null; cfg.voiceName = $("#voiceSel").value; cfg.rate = +$("#rate").value || 1; pickVoice(); store.set("cfg", cfg); $("#dlg").close(); add("sys", "Ajustes guardados"); };
 $("#clear").onclick = () => { $("#log").innerHTML = ""; $("#dlg").close(); };
 $("#mute").textContent = cfg.voice ? "🔊" : "🔇";
 add("bot", cfg.home ? greeting() + " ¿A dónde vamos hoy?" : greeting() + " Soy tu copiloto. Cargá tu nombre, tu casa, tu trabajo y tus contactos en Ajustes ⚙️ y arrancamos.");
 // Si hay una versión nueva publicada, se actualiza sola (el iPhone a veces guarda la vieja).
-const APP_VERSION = "2026-12-01-gemini";
+const APP_VERSION = "2026-12-01-voz2";
 fetch(location.pathname + "?nocache=" + Date.now(), { cache: "no-store" }).then(r => r.text()).then(html => {
   const v = (html.match(/APP_VERSION = "([^"]+)"/) || [])[1];
   if (v && v !== APP_VERSION && sessionStorage.getItem("cp_reloaded") !== v) { sessionStorage.setItem("cp_reloaded", v); location.reload(); }
