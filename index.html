@@ -101,6 +101,8 @@ dialog textarea{min-height:96px}
 <dialog id="dlg">
   <h2 style="margin:0 0 4px">Ajustes</h2>
   <p style="color:var(--mute);margin:0;font-size:14px">Todo se guarda solo en este teléfono. Es gratis: no usa claves ni IA paga.</p>
+  <label for="gkey">Clave gratis de Gemini, para charlar de cualquier tema (aistudio.google.com › Get API key)</label>
+  <input id="gkey" type="password" placeholder="AIza…" autocomplete="off" spellcheck="false">
   <label for="name">¿Cómo te llamo?</label><input id="name" placeholder="Fer" autocomplete="given-name">
   <label for="home">Dirección de casa</label><input id="home" placeholder="Av. Siempre Viva 742, CABA">
   <label for="work">Dirección del trabajo</label><input id="work">
@@ -123,7 +125,7 @@ dialog textarea{min-height:96px}
 const $ = s => document.querySelector(s);
 const store = { get(k, d) { try { const v = localStorage.getItem("cp_" + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
                 set(k, v) { try { localStorage.setItem("cp_" + k, JSON.stringify(v)); } catch {} } };
-const cfg = Object.assign({ name: "", home: "", work: "", contacts: "", maps: "gmaps", auto: false, conv: false, voice: true }, store.get("cfg", {}));
+const cfg = Object.assign({ gkey: "", gmodel: "", name: "", home: "", work: "", contacts: "", maps: "gmaps", auto: false, conv: false, voice: true }, store.get("cfg", {}));
 if (!cfg.v || cfg.v < 2) { cfg.auto = false; }
 if (!cfg.v || cfg.v < 3) { cfg.voiceName = ""; cfg.v = 3; store.set("cfg", cfg); }
 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -449,14 +451,68 @@ async function understand(raw) {
   if (/cerca|donde hay|donde (puedo|queda)|buscame|recomenda|recomendame|necesito|tengo hambre|tengo sed/.test(t)) {
     const p = PLACES.find(([re]) => re.test(t));
     if (p) return nearby(p[1]);
+    if (cfg.gkey && !/cerca|donde hay|donde (puedo|queda)/.test(t)) return chat(raw);
     if ((m = t.match(/(?:buscame|busca|recomendame|recomenda|donde hay|necesito) (?:un |una |unos |unas |algun |alguna )?(.+?)(?: cerca.*)?$/))) return nearby(m[1]);
   }
   if (/^(para|pausa|siguiente|anterior|subi|baja)/.test(t)) return "Eso lo manejás desde los controles de Spotify o del auto. Te recomiendo los botones del volante.";
   if (/^(abri |abre )?spotify$/.test(t)) return music("");
   if (/^(abri |abre )?(google )?maps$|^waze$/.test(t)) { open("🗺️ Abrir mapa", "https://www.google.com/maps", "", cfg.maps === "waze" ? "waze://" : "comgooglemaps://"); return "Te abro el mapa."; }
+  if (cfg.gkey) return chat(raw);
   // No lo entendió: responde acá y deja un botón opcional para Google, sin salir de la app.
   addAction("🔎 Buscarlo en Google", "https://www.google.com/search?q=" + enc(raw), "ghost");
-  return pick(["Uy, eso no lo entendí.", "Perdón, no te entendí."]) + " Probá con: llevame a casa, poné un artista, cómo está el clima o buscame nafta cerca. Si querés, tocá el botón y lo busco en Google.";
+  return pick(["Uy, eso no lo entendí.", "Perdón, no te entendí."]) + " Probá con: llevame a casa, poné un artista, cómo está el clima o buscame nafta cerca. Si querés, tocá el botón y lo busco en Google. Para charlar de cualquier tema, cargá la clave gratis de Gemini en Ajustes.";
+}
+
+// ---------- Charla libre con Gemini (clave gratis de Google AI Studio, guardada solo en el teléfono) ----------
+const GEMINI = "https://generativelanguage.googleapis.com/v1beta/";
+const talk = []; // últimos turnos, para que la charla tenga memoria mientras la app está abierta
+function remember(role, text) { talk.push({ role, parts: [{ text }] }); while (talk.length > 16) talk.shift(); }
+async function geminiModel() {
+  if (cfg.gmodel) return cfg.gmodel;
+  // Elige el modelo "flash" estable más nuevo que la clave tenga disponible (los nombres cambian con el tiempo).
+  const res = await fetch(GEMINI + "models?pageSize=200", { headers: { "x-goog-api-key": cfg.gkey } });
+  if (!res.ok) throw Object.assign(new Error("models"), { status: res.status });
+  const ms = ((await res.json()).models || []).filter(m => (m.supportedGenerationMethods || []).includes("generateContent")).map(m => m.name.replace("models/", ""));
+  const ver = n => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0);
+  const pickFrom = re => ms.filter(n => re.test(n)).sort((a, b) => ver(b) - ver(a))[0];
+  cfg.gmodel = pickFrom(/^gemini-[\d.]+-flash$/) || pickFrom(/^gemini-[\d.]+-flash-lite$/) || pickFrom(/flash/) || ms.find(n => n.startsWith("gemini")) || "";
+  store.set("cfg", cfg);
+  if (!cfg.gmodel) throw new Error("sin modelo");
+  return cfg.gmodel;
+}
+function chatSystem() {
+  return `Sos Copiloto, una compañera de viaje con voz femenina que charla con ${cfg.name || "el conductor"} mientras maneja en Argentina.
+Hablás en castellano rioplatense con voseo (vos tenés, dale, bárbaro), cálida, simpática y con humor, como una amiga que va de acompañante.
+Tus respuestas se escuchan en voz alta mientras la persona maneja: 1 a 3 oraciones cortas, sin listas, sin markdown, sin emojis, sin links.
+Podés charlar de cualquier tema: fútbol, noticias, historia, curiosidades, recetas, consejos, lo que sea. Si te preguntan algo actual, usá la búsqueda.
+Si algo requiere leer mucho o mirar la pantalla, proponé dejarlo para cuando estacione. Cuidá la seguridad: si nota cansancio, sugerí parar.
+Fecha y hora: ${new Date().toLocaleString("es-AR")}.`;
+}
+async function askGemini(withSearch) {
+  const model = await geminiModel();
+  const body = { system_instruction: { parts: [{ text: chatSystem() }] }, contents: talk, generationConfig: { temperature: 0.9, maxOutputTokens: 2048 } };
+  if (withSearch) body.tools = [{ google_search: {} }];
+  const res = await fetch(GEMINI + "models/" + model + ":generateContent", { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": cfg.gkey }, body: JSON.stringify(body) });
+  if (!res.ok) throw Object.assign(new Error("gemini " + res.status), { status: res.status });
+  const data = await res.json();
+  return (data.candidates?.[0]?.content?.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join(" ").replace(/[*_#`]/g, "").trim();
+}
+async function chat(raw) {
+  remember("user", raw);
+  setStatus("Pensando…");
+  let text = "";
+  try {
+    try { text = await askGemini(true); }
+    catch (e) { if (e.status === 404) { cfg.gmodel = ""; store.set("cfg", cfg); } if (e.status === 400 || e.status === 404 || e.status === 403) text = await askGemini(false); else throw e; }
+  } catch (e) {
+    console.error(e); talk.pop();
+    if (e.status === 400 || e.status === 401 || e.status === 403) return "La clave de Gemini no anda. Revisala en Ajustes.";
+    if (e.status === 429) return "Uy, se me agotaron las charlas gratis por ahora. Probá de nuevo en un rato.";
+    return "Se me cortó la conexión con Gemini, probá de nuevo.";
+  }
+  if (!text) { talk.pop(); return "Me quedé sin palabras con esa. ¿Me lo preguntás de otra forma?"; }
+  remember("model", text);
+  return text;
 }
 
 async function handle(text) {
@@ -474,7 +530,7 @@ $("#mic").onclick = listen;
 $("#bar").onsubmit = e => { e.preventDefault(); const t = $("#txt").value.trim(); if (t) { $("#txt").value = ""; handle(t); } };
 document.querySelectorAll("#quick button").forEach(b => b.onclick = () => handle(b.dataset.q));
 $("#mute").onclick = () => { cfg.voice = !cfg.voice; store.set("cfg", cfg); $("#mute").textContent = cfg.voice ? "🔊" : "🔇"; if (!cfg.voice) window.speechSynthesis?.cancel(); };
-const F = ["name", "home", "work", "contacts", "maps"];
+const F = ["gkey", "name", "home", "work", "contacts", "maps"];
 function fillVoices() {
   const vs = spanishVoices().sort((a, b) => rankVoice(b) - rankVoice(a));
   $("#voiceSel").replaceChildren(el("option", { value: "", text: "Automática (la mejor disponible)" }),
