@@ -165,7 +165,11 @@ function pickVoice() {
   const vs = spanishVoices();
   esVoice = (cfg.voiceName && vs.find(v => v.voiceURI === cfg.voiceName || v.name === cfg.voiceName)) || vs.sort((a, b) => rankVoice(b) - rankVoice(a))[0] || null;
 }
-if ("speechSynthesis" in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+if ("speechSynthesis" in window) {
+  pickVoice();
+  // iOS carga las voces de a poco: al cambiar la lista, se vuelve a elegir y se refresca Ajustes si está abierto.
+  speechSynthesis.addEventListener?.("voiceschanged", () => { pickVoice(); if (document.querySelector("#dlg")?.open) fillVoices(); });
+}
 // Ajusta el texto para que suene hablado: grados, horas, porcentajes y símbolos.
 function speakable(text) {
   return text.replace(/(\d+)°/g, "$1 grados").replace(/(\d+)%/g, "$1 por ciento").replace(/\$\s?(\d+)/g, "$1 pesos")
@@ -218,7 +222,8 @@ function say(text, force) {
 function voiceStatus() {
   if (!("speechSynthesis" in window)) return "Este navegador no tiene voz.";
   const n = spanishVoices().length;
-  return `Voces en español encontradas: ${n}. Usando: ${esVoice ? esVoice.name + " (" + esVoice.lang + ")" : "la del sistema"}.` + (lastVoiceError ? ` Último error: ${lastVoiceError}.` : "");
+  const names = spanishVoices().map(v => v.name + " " + v.lang).join(", ");
+  return `Voces en español que Safari deja usar (${n}): ${names || "ninguna"}. Usando: ${esVoice ? esVoice.name + " (" + esVoice.lang + ")" : "la del sistema"}.` + (lastVoiceError ? ` Último error: ${lastVoiceError}.` : "");
 }
 
 // ---------- Voz: escuchar (dictado del iPhone, gratis) ----------
@@ -603,7 +608,7 @@ $("#clear").onclick = () => { $("#log").innerHTML = ""; $("#dlg").close(); };
 $("#mute").textContent = cfg.voice ? "🔊" : "🔇";
 add("bot", cfg.home ? greeting() + " ¿A dónde vamos hoy?" : greeting() + " Soy tu copiloto. Cargá tu nombre, tu casa, tu trabajo y tus contactos en Ajustes ⚙️ y arrancamos.");
 // Si hay una versión nueva publicada, se actualiza sola (el iPhone a veces guarda la vieja).
-const APP_VERSION = "2026-12-01-voz3";
+const APP_VERSION = "2026-12-01-voz4";
 fetch(location.pathname + "?nocache=" + Date.now(), { cache: "no-store" }).then(r => r.text()).then(html => {
   const v = (html.match(/APP_VERSION = "([^"]+)"/) || [])[1];
   if (v && v !== APP_VERSION && sessionStorage.getItem("cp_reloaded") !== v) { sessionStorage.setItem("cp_reloaded", v); location.reload(); }
